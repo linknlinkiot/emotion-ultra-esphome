@@ -1,0 +1,117 @@
+name: Release Firmware
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag / firmware version (e.g. v2026.12.10, max 30 chars)"
+        required: true
+      summary:
+        description: "Optional release notes summary"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Resolve release tag and version
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+            SUMMARY="${{ inputs.summary }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            SUMMARY="Release ${TAG}"
+          fi
+          if [ "${#TAG}" -gt 30 ]; then
+            echo "Error: Release tag '${TAG}' exceeds ESPHOME_PROJECT_VERSION_30 30-character limit."
+            exit 1
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "summary=${SUMMARY}" >> "$GITHUB_OUTPUT"
+
+      - name: Install ESP-IDF v6.0.2 (esp32s3 only)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git wget flex bison gperf python3 python3-pip python3-venv \
+                                  cmake ninja-build ccache libffi-dev libssl-dev dfu-util libusb-1.0-0
+          git clone -b v6.0.2 --depth 1 --recursive --shallow-submodules \
+              https://github.com/espressif/esp-idf.git "$RUNNER_TEMP/esp-idf"
+          "$RUNNER_TEMP/esp-idf/install.sh" esp32s3
+
+      - name: Build firmware & merged image
+        run: |
+          . "$RUNNER_TEMP/esp-idf/export.sh"
+          idf.py set-target esp32s3
+          idf.py -DLINKNLINK_ZG="${{ steps.meta.outputs.tag }}" build
+          idf.py merge-bin -o merged-flash.bin
+
+      - name: Generate OTA manifest.json
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          REPO="${{ github.repository }}"
+          python3 tools/generate_manifest.py \
+            --bin build/emotion_ultra_esphome.bin \
+            --version "${TAG}" \
+            --firmware-url "https://github.com/${REPO}/releases/download/${TAG}/emotion_ultra_esphome.bin" \
+            --release-url "https://github.com/${REPO}/releases/tag/${TAG}" \
+            --summary "${{ steps.meta.outputs.summary }}" \
+            --output "$RUNNER_TEMP/manifest.json"
+          cat "$RUNNER_TEMP/manifest.json"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              build/emotion_ultra_esphome.bin \
+              build/merged-flash.bin \
+              "$RUNNER_TEMP/manifest.json" \
+              --clobber
+          else
+            gh release create "$TAG" \
+              build/emotion_ultra_esphome.bin \
+              build/merged-flash.bin \
+              "$RUNNER_TEMP/manifest.json" \
+              --title "${TAG}" \
+              --notes "${{ steps.meta.outputs.summary }}" \
+              --target "${GITHUB_SHA}"
+          fi
+
+      - name: Update firmware/manifest.json on main
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          git checkout -B main origin/main
+          cp "$RUNNER_TEMP/manifest.json" firmware/manifest.json
+          if ! git diff --quiet firmware/manifest.json; then
+            git add firmware/manifest.json
+            git commit -m "chore(release): update firmware/manifest.json for ${TAG} [skip ci]"
+            git push origin main
+          else
+            echo "firmware/manifest.json unchanged."
+          fi

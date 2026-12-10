@@ -1,0 +1,17 @@
+{
+  "name": "eMotion Ultra",
+  "version": "",
+  "home_assistant_domain": "esphome",
+  "builds": [
+    {
+      "chipFamily": "ESP32-S3",
+      "ota": {
+        "path": "",
+        "md5": "",
+        "size": 0,
+        "summary": "Initial manifest placeholder prior to first GitHub Release",
+        "release_url": "https://github.com/linknlinkiot/emotion-ultra-esphome/releases"
+      }
+    }
+  ]
+}
