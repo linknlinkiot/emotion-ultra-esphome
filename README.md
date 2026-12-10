@@ -17,8 +17,6 @@ Self-contained open-source firmware for **eMotion Ultra** (**ESP32-S3 / 16 MB QI
   - Main MCU (`U4`): [doc/esp32-s3](./doc/esp32-s3) (`ESP32-S3-WROOM-1` datasheet & TRM)
   - Ambient Light Sensor (`U3`): [doc/opt3004.pdf](./doc/opt3004.pdf) (`OPT3004`, I2C0 `0x44`)
 
-![Hardware Overview](./doc/Hardware%20Overview.png)
-
 ### Key Hardware Constraints
 
 - **Flash**: **16 MB QIO Flash** (`80 MHz`, dual-OTA partition layout in [partitions.csv](./partitions.csv)).
