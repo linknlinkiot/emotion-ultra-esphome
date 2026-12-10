@@ -1,0 +1,26 @@
+# Build artifacts & ESP-IDF generated files
+build/
+build_*/
+managed_components/
+sdkconfig
+sdkconfig.old
+
+# IDE / Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# OS generated
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Temporary docs
+doc/temp/
