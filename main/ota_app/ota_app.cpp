@@ -40,7 +40,7 @@ static const char *DEFAULT_MANIFEST_URL =
 #ifdef ESPHOME_PROJECT_VERSION
 static const char *const FIRMWARE_VERSION = ESPHOME_PROJECT_VERSION;
 #else
-static const char *const FIRMWARE_VERSION = "lnl_Bridge-2026.10.0";
+static const char *const FIRMWARE_VERSION = "eMotionUltra-2026.10.0";
 #endif
 
 namespace {

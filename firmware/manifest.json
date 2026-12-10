@@ -1,15 +1,15 @@
 {
   "name": "eMotion Ultra",
-  "version": "v2026.12.10",
+  "version": "v2026.12.10.1",
   "home_assistant_domain": "esphome",
   "builds": [
     {
       "chipFamily": "ESP32-S3",
       "ota": {
         "path": "emotion_ultra_esphome.bin",
-        "md5": "350dabe7e3ae368c21c9c6140b4144bc",
-        "size": 2015872,
-        "summary": "Initial GitHub OTA firmware release v2026.12.10",
+        "md5": "31802ee5d06fb9661e694ace1216ad7a",
+        "size": 2015904,
+        "summary": "Set board model to eMotion Ultra and project name to Linknlink.eMotionUltra",
         "release_url": "https://github.com/linknlinkiot/emotion-ultra-esphome/releases"
       }
     }
