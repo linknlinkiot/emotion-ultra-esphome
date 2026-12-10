@@ -181,8 +181,16 @@ To enable SPI `0x0A08` point-cloud reception from the 60 GHz radar (`CONFIG_EMOT
   - `0x30000`: `build/emotion_ultra_esphome.bin`
 - **Create a single merged flash image**:
   ```bash
-  idf.py merge-bin -o build/merged-flash.bin
+  idf.py merge-bin -o merged-flash.bin
   ```
+
+> [!CAUTION]
+> **Preserve `u_kv_sys` (Factory License & MAC)**:
+> - The `u_kv_sys` NVS partition stores the LinknLink factory device **license**, **MAC address** (`mac_set`), and related identity data. **Do not erase `u_kv_sys` (avoid full-chip `erase_flash`)** if you ever intend to flash back to LinknLink stock firmware and reconnect to the LinknLink cloud.
+> - **Migrating from LinknLink stock firmware**: Stock firmware uses a different partition layout where `nvs` ends at `0x16000` and `u_kv_sys` sits at `0x19000` (`0x3000` bytes), whereas [partitions.csv](./partitions.csv) expands `nvs` to `0x10000`–`0x20000` and places `u_kv_sys` at `0x23000` (`0xD000` bytes). Flashing `partition-table.bin` / `merged-flash.bin` (or running `idf.py flash`) over a stock device will cause the new `nvs` partition to overlap and overwrite `0x19000`. Back up the factory `u_kv_sys` partition before flashing a new partition table:
+>   ```bash
+>   esptool.py -p <PORT> read_flash 0x19000 0x3000 u_kv_sys_backup.bin
+>   ```
 
 ---
 
