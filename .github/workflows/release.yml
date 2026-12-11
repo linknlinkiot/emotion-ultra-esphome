@@ -1,0 +1,64 @@
+name: Publish Firmware Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout tagged commit
+        uses: actions/checkout@v4
+
+      - name: Read manifest metadata
+        id: meta
+        run: |
+          python3 - << 'EOF'
+          import json, os, sys
+          with open("firmware/manifest.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+          tag = os.environ["GITHUB_REF_NAME"]
+          version = data.get("version", "") or tag
+          ota = data["builds"][0]["ota"]
+          bin_path = os.path.join("firmware", os.path.basename(ota["path"]))
+          if not os.path.isfile(bin_path):
+              sys.exit(f"Firmware binary not found: {bin_path}")
+          notes = (
+              f"## eMotion Ultra {version}\n\n"
+              f"- **Version**: `{version}`\n"
+              f"- **Summary**: {ota.get('summary', '')}\n"
+              f"- **File**: `{os.path.basename(bin_path)}`\n"
+              f"- **Size**: `{ota.get('size', os.path.getsize(bin_path))}` bytes\n"
+              f"- **MD5**: `{ota.get('md5', '')}`\n"
+          )
+          notes_path = os.path.join(os.environ["RUNNER_TEMP"], "release_notes.md")
+          with open(notes_path, "w", encoding="utf-8") as nf:
+              nf.write(notes)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"bin_path={bin_path}\n")
+              out.write(f"version={version}\n")
+          EOF
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${{ steps.meta.outputs.version }}"
+          BIN_PATH="${{ steps.meta.outputs.bin_path }}"
+          NOTES_FILE="${RUNNER_TEMP}/release_notes.md"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "eMotion Ultra ${VERSION}" --notes-file "$NOTES_FILE"
+            gh release upload "$TAG" "$BIN_PATH" firmware/manifest.json --clobber
+          else
+            gh release create "$TAG" "$BIN_PATH" firmware/manifest.json \
+              --title "eMotion Ultra ${VERSION}" \
+              --notes-file "$NOTES_FILE" \
+              --target "${GITHUB_SHA}"
+          fi
