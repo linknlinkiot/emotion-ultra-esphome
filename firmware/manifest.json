@@ -1,15 +1,15 @@
 {
   "name": "eMotion Ultra",
-  "version": "v2026.12.10.1",
+  "version": "v2026.12.11",
   "home_assistant_domain": "esphome",
   "builds": [
     {
       "chipFamily": "ESP32-S3",
       "ota": {
         "path": "emotion_ultra_esphome.bin",
-        "md5": "31802ee5d06fb9661e694ace1216ad7a",
-        "size": 2015904,
-        "summary": "Set board model to eMotion Ultra and project name to Linknlink.eMotionUltra",
+        "md5": "2ff498605aae678c069230bf7e7045c8",
+        "size": 2010160,
+        "summary": "English-only radar/MQTT web interfaces and English IR learning status messages",
         "release_url": "https://github.com/linknlinkiot/emotion-ultra-esphome/releases"
       }
     }
