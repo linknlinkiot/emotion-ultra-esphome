@@ -149,9 +149,6 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
 .hdr{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;}
 h2{margin:0 0 4px;font-size:21px;color:#0f172a;}
 .sub{color:var(--muted);font-size:13px;margin:0 0 14px;}
-.lang-group{display:inline-flex;border:1px solid var(--border);border-radius:6px;overflow:hidden;background:#fff;}
-.lang-btn{border:none;background:transparent;padding:5px 10px;font-size:12px;font-weight:600;cursor:pointer;color:var(--muted);}
-.lang-btn.active{background:var(--p);color:#fff;}
 .top-bar{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;background:#f8fafc;border:1px solid var(--border);border-radius:8px;padding:10px 14px;margin-bottom:14px;font-size:13px;}
 .dot{width:10px;height:10px;border-radius:50%;display:inline-block;margin-right:6px;}
 .dot-on{background:#16a34a;box-shadow:0 0 0 3px rgba(22,163,74,.25);}
@@ -196,10 +193,6 @@ h2{margin:0 0 4px;font-size:21px;color:#0f172a;}
     <div>
       <h2 id="t_title">60 GHz Radar Zone Grid</h2>
       <p id="t_sub" class="sub">Each cell is 0.6 m × 0.6 m (X: -3.0..+3.0 m, Y: 0.0..6.0 m). Click or drag to paint zones 1–4.</p>
-    </div>
-    <div class="lang-group">
-      <button type="button" class="lang-btn active" id="btn_en" onclick="setLang('en')">EN</button>
-      <button type="button" class="lang-btn" id="btn_zh" onclick="setLang('zh')">中文</button>
     </div>
   </div>
 
@@ -257,44 +250,9 @@ const ZCOLORS=['rgba(37,99,235,0.42)','rgba(22,163,74,0.42)','rgba(217,119,6,0.4
 const ZDOTS=['#2563eb','#16a34a','#d97706','#9333ea'];
 let grids=[[0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0]];
 let dur=[60,60,60,60], act=[0,0,0,0], globalDelay=60;
-let curZone=0, painting=false, paintVal=true, loaded=false, lang='en';
-const T={
-  en:{title:'60 GHz Radar Zone Grid',sub:'Each cell is 0.6 m × 0.6 m (X: -3.0..+3.0 m, Y: 0.0..6.0 m). Click or drag to paint zones 1–4.',
-      tgt:'Targets',live:'Show Live Targets',occ:'Occupied',unocc:'Clear',zone:'Zone',cells:'cells',
-      fill:'Select All',clear:'Clear Zone',clearAll:'Clear All Zones',reload:'Reload Saved',
-      origin:'▲ Radar Sensor (0.0m, 0.0m) ▲',actLbl:'Trigger Delay (s) — active_duration',
-      durLbl:'Absence Hold (s, 0 = global delay)',save:'Save & Apply Zones',back:'Back to Home',
-      saving:'Saving...',saved:'Saved to NVS and applied.',err:'Save failed: '},
-  zh:{title:'60 GHz 雷达分区网格配置',sub:'每个格子代表 0.6 m × 0.6 m（X: -3.0..+3.0 m，Y: 0.0..6.0 m）。点击或拖拽划定 1～4 分区。',
-      tgt:'目标数',live:'显示实时目标',occ:'有人',unocc:'无人',zone:'分区',cells:'格',
-      fill:'全选当前区',clear:'清空当前区',clearAll:'清空全部分区',reload:'重新加载已保存配置',
-      origin:'▲ 雷达传感器位置 (0.0m, 0.0m) ▲',actLbl:'触发延时 (秒) — active_duration',
-      durLbl:'无人保持延时 (秒，0=跟随全局延时)',save:'保存并应用分区',back:'返回主页',
-      saving:'保存中...',saved:'已保存至 NVS 并立即生效。',err:'保存失败：'}
-};
-
-function setLang(l){
-  lang=l;
-  try{localStorage.setItem('radar_lang',l);}catch(e){}
-  document.getElementById('btn_en').classList.toggle('active',l==='en');
-  document.getElementById('btn_zh').classList.toggle('active',l==='zh');
-  const t=T[l];
-  document.getElementById('t_title').textContent=t.title;
-  document.getElementById('t_sub').textContent=t.sub;
-  document.getElementById('t_tgt').textContent=t.tgt;
-  document.getElementById('t_live').textContent=t.live;
-  document.getElementById('t_fill').textContent=t.fill;
-  document.getElementById('t_clear').textContent=t.clear;
-  document.getElementById('t_clear_all').textContent=t.clearAll;
-  document.getElementById('t_reload').textContent=t.reload;
-  document.getElementById('t_origin').textContent=t.origin;
-  document.getElementById('t_act_lbl').textContent=t.actLbl;
-  document.getElementById('t_dur_lbl').textContent=t.durLbl;
-  document.getElementById('t_save').textContent=t.save;
-  document.getElementById('t_back').textContent=t.back;
-  document.querySelectorAll('.tab').forEach((b,i)=>{b.querySelector('.zname').textContent=t.zone+' '+(i+1);});
-  renderGrid();
-}
+let curZone=0, painting=false, paintVal=true, loaded=false;
+const T={cells:'cells',occ:'Occupied',unocc:'Clear',
+         saving:'Saving...',saved:'Saved to NVS and applied.',err:'Save failed: '};
 
 function cellBit(z,r,c){return ((grids[z][r]>>c)&1)===1;}
 function setCellBit(z,r,c,v){if(v)grids[z][r]|=(1<<c);else grids[z][r]&=~(1<<c);}
@@ -340,7 +298,7 @@ function buildGrid(){
 }
 
 function renderGrid(){
-  const t=T[lang];
+  const t=T;
   document.querySelectorAll('#grid .cell').forEach(el=>{
     const r=+el.dataset.r, c=+el.dataset.c;
     el.style.background=cellBit(curZone,r,c)?ZCOLORS[curZone]:'';
@@ -386,7 +344,7 @@ function clearAllZones(){
 }
 
 function updateLive(st){
-  const t=T[lang];
+  const t=T;
   document.getElementById('occ_dot').className='dot '+(st.occupied?'dot-on':'dot-off');
   document.getElementById('occ_text').textContent=st.occupied?t.occ:t.unocc;
   document.getElementById('tgt_cnt').textContent=st.target_count;
@@ -435,7 +393,7 @@ function loadConfig(){
 
 async function saveConfig(){
   onParamInput();
-  const t=T[lang], m=document.getElementById('msg');
+  const t=T, m=document.getElementById('msg');
   m.className='msg'; m.textContent=t.saving;
   const body=new URLSearchParams();
   for(let z=0;z<4;z++){
@@ -452,12 +410,6 @@ async function saveConfig(){
 }
 
 buildGrid();
-try{
-  const saved=localStorage.getItem('radar_lang');
-  if(saved==='en'||saved==='zh')lang=saved;
-  else if((navigator.language||'').toLowerCase().startsWith('zh'))lang='zh';
-}catch(e){}
-setLang(lang);
 pollStatus(true);
 setInterval(()=>pollStatus(false),600);
 </script></body></html>)HTML";
