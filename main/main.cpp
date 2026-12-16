@@ -143,7 +143,7 @@ void setup()
     api_apiserver_id = new api::APIServer();
     App.register_component_(api_apiserver_id);
     api_apiserver_id->set_port(6053);
-    api_apiserver_id->set_reboot_timeout(900000);
+    api_apiserver_id->set_reboot_timeout(0);
     api_apiserver_id->set_batch_delay(100);
 
     web_server_webserver_id = new web_server::WebServer(web_server_base_webserverbase_id);

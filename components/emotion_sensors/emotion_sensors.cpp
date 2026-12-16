@@ -36,7 +36,7 @@ using namespace esphome;
 namespace {
 
 constexpr char kTag[] = "emotion_sensors";
-constexpr uint32_t kMaxRadarTargets = 4;
+constexpr uint32_t kMaxRadarTargets = EMOTION_RADAR_MAX_TARGETS;
 constexpr uint32_t kMaxRadarZones = 4;
 constexpr uint32_t kCoordPublishMinIntervalMs = 500;
 constexpr float kCoordPublishDeltaM = 0.05F;
@@ -509,7 +509,7 @@ extern "C" void emotion_sensors_register(void)
         s_zone_target_names[z], id_buf, "", "", "mdi:account-group", 0);
   }
 
-  /* Register 4 Target X/Y/Z Coordinates */
+  /* Register Target X/Y/Z Coordinates */
   for (uint32_t i = 0; i < kMaxRadarTargets; ++i) {
     const unsigned idx = static_cast<unsigned>(i + 1);
     char id_x[32], id_y[32], id_z[32];

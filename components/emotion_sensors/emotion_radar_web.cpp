@@ -1,16 +1,25 @@
 #include "emotion_radar_web.h"
 
+#include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <errno.h>
 #include <string>
+#include <sys/select.h>
+#include <sys/socket.h>
 
 #include "emotion_radar.h"
+#include "esp_heap_caps.h"
+#include "esp_http_server.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "esphome/components/web_server_base/web_server_base.h"
 #include "esphome/components/web_server_idf/web_server_idf.h"
+#include "freertos/FreeRTOS.h"
 
 using namespace esphome;
 using namespace esphome::web_server_idf;
@@ -70,7 +79,7 @@ std::string build_status_json()
     const bool has_cfg = (emotion_radar_get_config(&cfg) == ESP_OK);
 
     std::string j;
-    j.reserve(1024);
+    j.reserve(1536);
     char buf[192];
 
     j += "{";
@@ -94,7 +103,9 @@ std::string build_status_json()
     }
 
     j += "],\"targets\":[";
-    const size_t n_targets = has_state && state.target_count <= 4 ? state.target_count : 0;
+    const size_t n_targets = has_state
+        ? std::min<size_t>(state.target_count, EMOTION_RADAR_MAX_TARGETS)
+        : 0;
     for (size_t i = 0; i < n_targets; ++i) {
         if (i > 0) j += ",";
         const float x = std::isfinite(state.target_x[i]) ? state.target_x[i] : 0.0F;
@@ -414,13 +425,16 @@ pollStatus(true);
 setInterval(()=>pollStatus(false),600);
 </script></body></html>)HTML";
 
+void handle_stream_connect(AsyncWebServerRequest *request);
+
 class RadarWebHandler final : public AsyncWebHandler {
  public:
     bool canHandle(AsyncWebServerRequest *request) const override
     {
         char url_buf[AsyncWebServerRequest::URL_BUF_SIZE];
         const StringRef url = request->url_to(url_buf);
-        return url == "/radar" || url == "/radar/status" || url == "/radar/save";
+        return url == "/radar" || url == "/radar/status" || url == "/radar/save" ||
+               url == "/radar/stream";
     }
 
     void handleRequest(AsyncWebServerRequest *request) override
@@ -428,9 +442,25 @@ class RadarWebHandler final : public AsyncWebHandler {
         char url_buf[AsyncWebServerRequest::URL_BUF_SIZE];
         const StringRef url = request->url_to(url_buf);
 
+        if (request->method() == HTTP_OPTIONS &&
+            (url == "/radar/status" || url == "/radar/stream")) {
+            httpd_req_t *req = *request;
+            httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+            httpd_resp_set_hdr(req, "Access-Control-Allow-Methods", "GET, OPTIONS");
+            httpd_resp_set_hdr(req, "Access-Control-Allow-Headers", "Content-Type");
+            request->send(204, "text/plain", "");
+            return;
+        }
+
         if (url == "/radar/status" && request->method() == HTTP_GET) {
             const std::string json = build_status_json();
+            httpd_resp_set_hdr(*request, "Access-Control-Allow-Origin", "*");
             request->send(200, "application/json", json.c_str());
+            return;
+        }
+
+        if (url == "/radar/stream" && request->method() == HTTP_GET) {
+            handle_stream_connect(request);
             return;
         }
 
@@ -490,6 +520,318 @@ class RadarWebHandler final : public AsyncWebHandler {
 
 bool s_registered = false;
 
+constexpr size_t kMaxStreamClients = 2;
+constexpr int64_t kStreamMinIntervalUs = 40000;  // 25 FPS max
+
+struct StreamClient {
+    httpd_handle_t hd;
+    int fd;
+    bool active;
+};
+
+StreamClient *s_stream_clients[kMaxStreamClients] = {};
+portMUX_TYPE s_stream_lock = portMUX_INITIALIZER_UNLOCKED;
+std::atomic<int> s_stream_client_count{0};
+std::atomic<bool> s_flush_queued{false};
+httpd_handle_t s_stream_hd = nullptr;
+int64_t s_last_push_us = 0;
+emotion_radar_live_frame_t *s_stream_frame = nullptr;
+
+float clean_float(float v)
+{
+    return std::isfinite(v) ? v : 0.0F;
+}
+
+void stream_client_free(void *ctx)
+{
+    auto *client = static_cast<StreamClient *>(ctx);
+    if (client == nullptr) {
+        return;
+    }
+    bool removed = false;
+    portENTER_CRITICAL(&s_stream_lock);
+    for (size_t i = 0; i < kMaxStreamClients; ++i) {
+        if (s_stream_clients[i] == client) {
+            s_stream_clients[i] = nullptr;
+            removed = true;
+            break;
+        }
+    }
+    portEXIT_CRITICAL(&s_stream_lock);
+    if (removed) {
+        s_stream_client_count.fetch_sub(1, std::memory_order_acq_rel);
+    }
+    delete client;
+}
+
+int send_chunk_nonblocking(int fd, const char *data, size_t len)
+{
+    ssize_t ret = send(fd, data, len, MSG_DONTWAIT);
+    if (ret == static_cast<ssize_t>(len)) {
+        return 1;
+    }
+    if (ret < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            return 0;  // Nothing written; skip this frame cleanly
+        }
+        return -1;
+    }
+    if (ret == 0) {
+        return -1;
+    }
+
+    size_t sent = static_cast<size_t>(ret);
+    const int64_t deadline_us = esp_timer_get_time() + 50000;
+    while (sent < len) {
+        const int64_t now_us = esp_timer_get_time();
+        if (now_us >= deadline_us) {
+            return -1;
+        }
+        const int64_t rem_us = deadline_us - now_us;
+        fd_set wfds;
+        FD_ZERO(&wfds);
+        FD_SET(fd, &wfds);
+        struct timeval tv = {
+            .tv_sec = 0,
+            .tv_usec = static_cast<suseconds_t>(rem_us),
+        };
+        const int sel = ::select(fd + 1, nullptr, &wfds, nullptr, &tv);
+        if (sel <= 0) {
+            return -1;
+        }
+        ret = send(fd, data + sent, len - sent, MSG_DONTWAIT);
+        if (ret > 0) {
+            sent += static_cast<size_t>(ret);
+        } else if (ret < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            continue;
+        } else {
+            return -1;
+        }
+    }
+    return 1;
+}
+
+void build_stream_chunk(const emotion_radar_live_frame_t &frame,
+                        const emotion_radar_state_t &state,
+                        std::string &out)
+{
+    static std::string payload;
+    payload.clear();
+    if (payload.capacity() < 6144) {
+        payload.reserve(6144);
+    }
+
+    char buf[160];
+    snprintf(buf, sizeof(buf),
+             "data: {\"ts\":%lld,\"seq\":%lu,\"occ\":%s,\"fn\":%u,\"rt\":[",
+             static_cast<long long>(frame.timestamp_ms),
+             static_cast<unsigned long>(frame.seq),
+             state.occupied ? "true" : "false",
+             static_cast<unsigned>(state.target_count));
+    payload += buf;
+
+    const size_t rt_count = std::min<size_t>(frame.raw_target_count, EMOTION_RADAR_MAX_TARGETS);
+    for (size_t i = 0; i < rt_count; ++i) {
+        const auto &rt = frame.raw_targets[i];
+        if (i > 0) payload += ",";
+        snprintf(buf, sizeof(buf), "[%.2f,%.2f,%.2f,%ld,%.2f]",
+                 clean_float(rt.x), clean_float(rt.y), clean_float(rt.z),
+                 static_cast<long>(rt.track_id), clean_float(rt.velocity));
+        payload += buf;
+    }
+
+    payload += "],\"t\":[";
+    const size_t f_count = std::min<size_t>(state.target_count, EMOTION_RADAR_MAX_TARGETS);
+    for (size_t i = 0; i < f_count; ++i) {
+        if (i > 0) payload += ",";
+        snprintf(buf, sizeof(buf), "[%.2f,%.2f,%.2f]",
+                 clean_float(state.target_x[i]),
+                 clean_float(state.target_y[i]),
+                 clean_float(state.target_z[i]));
+        payload += buf;
+    }
+
+    payload += "],\"p\":[";
+    const size_t p_count = std::min<size_t>(frame.point_count, EMOTION_RADAR_MAX_POINTS);
+    for (size_t i = 0; i < p_count; ++i) {
+        const auto &pt = frame.points[i];
+        if (i > 0) payload += ",";
+        snprintf(buf, sizeof(buf), "[%.2f,%.2f,%.2f,%ld,%.2f]",
+                 clean_float(pt.x), clean_float(pt.y), clean_float(pt.z),
+                 static_cast<long>(pt.cluster_id), clean_float(pt.velocity));
+        payload += buf;
+    }
+    payload += "],\"f\":[";
+    const size_t fft_count = std::min<size_t>(frame.fft_bin_count, EMOTION_RADAR_RANGE_FFT_BINS);
+    for (size_t i = 0; i < fft_count; ++i) {
+        if (i > 0) payload += ",";
+        snprintf(buf, sizeof(buf), "%.1f", clean_float(frame.fft_mag_db[i]));
+        payload += buf;
+    }
+    payload += "]}\n\n";
+
+    char chunk_hdr[24];
+    const int hdr_len = snprintf(chunk_hdr, sizeof(chunk_hdr), "%zx\r\n", payload.size());
+    out.clear();
+    out.reserve(static_cast<size_t>(hdr_len) + payload.size() + 2);
+    out.append(chunk_hdr, static_cast<size_t>(hdr_len));
+    out.append(payload);
+    out.append("\r\n", 2);
+}
+
+void flush_stream_work(void *)
+{
+    s_flush_queued.store(false, std::memory_order_release);
+    if (s_stream_client_count.load(std::memory_order_acquire) <= 0) {
+        return;
+    }
+    if (s_stream_frame == nullptr) {
+        s_stream_frame = static_cast<emotion_radar_live_frame_t *>(heap_caps_calloc(
+            1, sizeof(emotion_radar_live_frame_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (s_stream_frame == nullptr) {
+            s_stream_frame = static_cast<emotion_radar_live_frame_t *>(heap_caps_calloc(
+                1, sizeof(emotion_radar_live_frame_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        }
+        if (s_stream_frame == nullptr) {
+            return;
+        }
+    }
+
+    emotion_radar_state_t state = {};
+    if (emotion_radar_get_live_frame(s_stream_frame) != ESP_OK) {
+        std::memset(s_stream_frame, 0, sizeof(*s_stream_frame));
+    }
+    (void)emotion_radar_get_state(&state);
+
+    static std::string s_chunk_buf;
+    if (s_chunk_buf.capacity() < 6144) {
+        s_chunk_buf.reserve(6144);
+    }
+    build_stream_chunk(*s_stream_frame, state, s_chunk_buf);
+
+    struct ClientSnap {
+        httpd_handle_t hd;
+        int fd;
+        StreamClient *ptr;
+    } snap[kMaxStreamClients] = {};
+    size_t snap_count = 0;
+
+    portENTER_CRITICAL(&s_stream_lock);
+    for (size_t i = 0; i < kMaxStreamClients; ++i) {
+        if (s_stream_clients[i] != nullptr && s_stream_clients[i]->active) {
+            snap[snap_count++] = {
+                s_stream_clients[i]->hd,
+                s_stream_clients[i]->fd,
+                s_stream_clients[i],
+            };
+        }
+    }
+    portEXIT_CRITICAL(&s_stream_lock);
+
+    for (size_t i = 0; i < snap_count; ++i) {
+        if (httpd_sess_get_ctx(snap[i].hd, snap[i].fd) != snap[i].ptr) {
+            portENTER_CRITICAL(&s_stream_lock);
+            for (size_t j = 0; j < kMaxStreamClients; ++j) {
+                if (s_stream_clients[j] == snap[i].ptr) {
+                    s_stream_clients[j] = nullptr;
+                    s_stream_client_count.fetch_sub(1, std::memory_order_acq_rel);
+                    break;
+                }
+            }
+            portEXIT_CRITICAL(&s_stream_lock);
+            continue;
+        }
+        httpd_sess_update_lru_counter(snap[i].hd, snap[i].fd);
+        const int rc = send_chunk_nonblocking(snap[i].fd, s_chunk_buf.data(), s_chunk_buf.size());
+        if (rc < 0) {
+            httpd_sess_trigger_close(snap[i].hd, snap[i].fd);
+        }
+    }
+}
+
+void on_radar_frame(void *)
+{
+    if (s_stream_client_count.load(std::memory_order_acquire) <= 0) {
+        return;
+    }
+    const int64_t now_us = esp_timer_get_time();
+    if (s_last_push_us != 0 && (now_us - s_last_push_us) < kStreamMinIntervalUs) {
+        return;
+    }
+    s_last_push_us = now_us;
+
+    httpd_handle_t hd = nullptr;
+    portENTER_CRITICAL(&s_stream_lock);
+    hd = s_stream_hd;
+    portEXIT_CRITICAL(&s_stream_lock);
+    if (hd == nullptr) {
+        return;
+    }
+    if (!s_flush_queued.exchange(true, std::memory_order_acq_rel)) {
+        if (httpd_queue_work(hd, flush_stream_work, nullptr) != ESP_OK) {
+            s_flush_queued.store(false, std::memory_order_release);
+        }
+    }
+}
+
+void handle_stream_connect(AsyncWebServerRequest *request)
+{
+    httpd_req_t *req = *request;
+    if (req->sess_ctx != nullptr) {
+        httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+        request->send(503, "text/plain", "session already active");
+        return;
+    }
+
+    auto *client = new StreamClient{req->handle, httpd_req_to_sockfd(req), true};
+    int slot = -1;
+    portENTER_CRITICAL(&s_stream_lock);
+    for (size_t i = 0; i < kMaxStreamClients; ++i) {
+        if (s_stream_clients[i] == nullptr) {
+            s_stream_clients[i] = client;
+            slot = static_cast<int>(i);
+            break;
+        }
+    }
+    portEXIT_CRITICAL(&s_stream_lock);
+
+    if (slot < 0) {
+        delete client;
+        httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+        request->send(503, "text/plain", "too many radar stream clients");
+        return;
+    }
+
+    httpd_resp_set_status(req, HTTPD_200);
+    httpd_resp_set_type(req, "text/event-stream");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+    httpd_resp_set_hdr(req, "Connection", "keep-alive");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+
+    if (httpd_resp_send_chunk(req, ": ok\n\n", 6) != ESP_OK) {
+        portENTER_CRITICAL(&s_stream_lock);
+        if (s_stream_clients[slot] == client) {
+            s_stream_clients[slot] = nullptr;
+        }
+        portEXIT_CRITICAL(&s_stream_lock);
+        delete client;
+        return;
+    }
+
+    req->sess_ctx = client;
+    req->free_ctx = stream_client_free;
+    portENTER_CRITICAL(&s_stream_lock);
+    s_stream_hd = req->handle;
+    portEXIT_CRITICAL(&s_stream_lock);
+    s_stream_client_count.fetch_add(1, std::memory_order_acq_rel);
+
+    if (!s_flush_queued.exchange(true, std::memory_order_acq_rel)) {
+        if (httpd_queue_work(req->handle, flush_stream_work, nullptr) != ESP_OK) {
+            s_flush_queued.store(false, std::memory_order_release);
+        }
+    }
+}
+
 }  // namespace
 
 extern "C" void emotion_radar_web_init(void)
@@ -501,7 +843,8 @@ extern "C" void emotion_radar_web_init(void)
         ESP_LOGW(kTag, "global_web_server_base is null; /radar endpoint not registered");
         return;
     }
+    emotion_radar_register_frame_callback(on_radar_frame, nullptr);
     esphome::web_server_base::global_web_server_base->add_handler(new RadarWebHandler());
     s_registered = true;
-    ESP_LOGI(kTag, "Registered /radar web grid configuration endpoint");
+    ESP_LOGI(kTag, "Registered /radar web grid configuration and /radar/stream SSE endpoints");
 }

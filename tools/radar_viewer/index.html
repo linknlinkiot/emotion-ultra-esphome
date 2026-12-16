@@ -1,0 +1,1567 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>eMotion Ultra Radar Live Viewer</title>
+<style>
+  :root {
+    --bg: #0b1120;
+    --panel: #111827;
+    --panel-2: #1a2436;
+    --border: #263449;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --ok: #22c55e;
+    --warn: #f59e0b;
+    --err: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 13px;
+    line-height: 1.4;
+  }
+  .app {
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+    padding: 10px 12px;
+    gap: 10px;
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+  }
+  .topbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 10px;
+  }
+  .brand {
+    font-weight: 700;
+    font-size: 14px;
+    color: #f8fafc;
+    margin-right: 4px;
+    white-space: nowrap;
+  }
+  .grp {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  input, select, button {
+    font: inherit;
+    color: var(--text);
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 5px 8px;
+    outline: none;
+  }
+  input:focus, select:focus { border-color: var(--accent); }
+  input[type="number"] { width: 66px; }
+  input[type="text"] { width: 170px; }
+  button {
+    cursor: pointer;
+    font-weight: 600;
+    transition: background .12s, border-color .12s, opacity .12s;
+    white-space: nowrap;
+  }
+  button:hover { background: #23314a; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn-primary { background: #0284c7; border-color: #0ea5e9; color: #fff; }
+  .btn-primary:hover { background: #0369a1; }
+  .btn-danger { background: #991b1b; border-color: #dc2626; color: #fff; }
+  .btn-danger:hover { background: #7f1d1d; }
+  .btn-rec { background: #7c2d12; border-color: #ea580c; color: #fff; }
+  .btn-rec.active { background: #dc2626; border-color: #f87171; animation: pulse 1.2s infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .65; } }
+
+  .pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-left: auto;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .pill strong { color: #f8fafc; font-variant-numeric: tabular-nums; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+  .dot.warn { background: var(--warn); }
+  .dot.err { background: var(--err); }
+
+  .replay-bar {
+    display: none;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    background: #172033;
+    border: 1px solid #2e405e;
+    border-radius: 8px;
+  }
+  .replay-bar.show { display: flex; }
+  .replay-bar input[type="range"] { flex: 1; min-width: 180px; padding: 0; }
+
+  .workspace {
+    display: grid;
+    grid-template-columns: 1fr 1.1fr;
+    gap: 10px;
+    flex: 1;
+    min-height: 540px;
+  }
+  @media (max-width: 1080px) {
+    .workspace { grid-template-columns: 1fr; }
+  }
+  .left-col {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .pane {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .left-col .pane {
+    flex: 1;
+  }
+  .pane-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 10px;
+  }
+  .pane-title {
+    font-weight: 700;
+    font-size: 13px;
+    color: #f8fafc;
+  }
+  .controls-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    padding: 6px 8px;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .controls-row label {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .canvas-wrap {
+    position: relative;
+    flex: 1;
+    min-height: 400px;
+    background: #070c17;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  .left-col .canvas-wrap {
+    min-height: 230px;
+  }
+  .left-col .pane-cloud .canvas-wrap {
+    min-height: 300px;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <div class="card topbar">
+    <span class="brand">eMotion Ultra 雷达实时可视化</span>
+    <div class="grp">
+      <label>设备地址
+        <input id="hostInput" type="text" value="192.168.0.103" placeholder="192.168.x.x 或 host:port">
+      </label>
+      <button id="connBtn" class="btn-primary">连接</button>
+      <button id="pauseBtn">暂停</button>
+      <button id="clearBtn">清空曲线</button>
+    </div>
+    <div class="grp">
+      <button id="recBtn" class="btn-rec">开始录制</button>
+      <button id="loadBtn">加载回放 JSONL</button>
+      <input id="fileInput" type="file" accept=".jsonl,.txt,.log" style="display:none">
+    </div>
+    <div class="pills">
+      <span class="pill"><span id="connDot" class="dot"></span><strong id="connText">未连接</strong></span>
+      <span class="pill">FPS <strong id="fpsVal">0</strong></span>
+      <span class="pill">点云 <strong id="ptVal">0</strong></span>
+      <span class="pill">FFT <strong id="fftVal">0</strong></span>
+      <span class="pill">原始目标 <strong id="rtVal">0</strong></span>
+      <span class="pill">区域内 <strong id="ftVal">0</strong></span>
+      <span class="pill">Seq <strong id="seqVal">-</strong></span>
+    </div>
+  </div>
+
+  <div id="replayBar" class="replay-bar">
+    <strong>回放模式</strong>
+    <button id="rpPlayBtn" class="btn-primary">播放</button>
+    <input id="rpSlider" type="range" min="0" max="0" value="0">
+    <span id="rpInfo" style="font-variant-numeric:tabular-nums;">0 / 0</span>
+    <label>倍速
+      <select id="rpSpeed">
+        <option value="0.5">0.5x</option>
+        <option value="1" selected>1x</option>
+        <option value="2">2x</option>
+        <option value="4">4x</option>
+      </select>
+    </label>
+    <button id="rpExitBtn">退出回放</button>
+  </div>
+
+  <div class="workspace">
+    <!-- Left Column: X-Y Top-Down Point Cloud + X-Time Curve -->
+    <div class="left-col">
+      <div class="card pane pane-cloud">
+        <div class="pane-head">
+          <span class="pane-title">点云渲染与聚类环圈 · X-Y 俯视图 (0x0A08 + 0x0A04)</span>
+          <div class="grp">
+            <label>环圈
+              <select id="ringMode">
+                <option value="radar" selected>雷达聚类 (cluster_id)</option>
+                <option value="dbscan">前端 DBSCAN</option>
+                <option value="off">关闭环圈</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <div class="controls-row">
+          <label id="dbscanEpsWrap" style="display:none;">eps(m)
+            <input id="dbEps" type="number" step="0.05" min="0.1" max="2.0" value="0.45">
+          </label>
+          <label id="dbscanMinWrap" style="display:none;">minPts
+            <input id="dbMin" type="number" step="1" min="2" max="20" value="3">
+          </label>
+          <label><input id="showTargets" type="checkbox" checked> 显示跟踪目标 (0x0A04)</label>
+          <label><input id="showTrails" type="checkbox" checked> 显示余晖</label>
+          <label><input id="showVel" type="checkbox"> 显示速度</label>
+          <label>Y居中(-3..3) <input id="yCenter" type="checkbox"></label>
+          <label>XY范围(m) <input id="xyRange" type="number" step="0.5" min="1" max="10" value="3.0"></label>
+        </div>
+
+        <div class="canvas-wrap">
+          <canvas id="cloudCanvas"></canvas>
+        </div>
+      </div>
+
+      <div class="card pane">
+        <div class="pane-head">
+          <span class="pane-title">X 坐标 - 时间曲线 (0x0A04)</span>
+          <div class="grp">
+            <label>±X范围(m)
+              <input id="xYRange" type="number" step="0.5" min="0.5" max="10" value="3.0">
+            </label>
+            <label><input id="xAutoY" type="checkbox"> 纵轴自动缩放</label>
+            <label><input id="xShowPts" type="checkbox"> 叠加点云 X</label>
+          </div>
+        </div>
+
+        <div class="canvas-wrap">
+          <canvas id="xTimeCanvas"></canvas>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right Column: 0x0E02 Range FFT Smooth Curve -->
+    <div class="card pane">
+      <div class="pane-head">
+        <span class="pane-title">Range FFT 距离曲线 (0x0E02)</span>
+        <div class="grp">
+          <label>显示模式
+            <select id="fftMode">
+              <option value="range_time" selected>距离 - 时间曲线</option>
+              <option value="spectrum">实时频谱曲线 (dB - 距离)</option>
+            </select>
+          </label>
+          <label>时间窗
+            <select id="timeWin">
+              <option value="15">15 s</option>
+              <option value="30" selected>30 s</option>
+              <option value="60">60 s</option>
+              <option value="120">120 s</option>
+            </select>
+          </label>
+          <label>平滑度
+            <select id="smoothLevel">
+              <option value="0">关闭</option>
+              <option value="0.55">轻度</option>
+              <option value="0.78" selected>标准</option>
+              <option value="0.90">强平滑</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <div class="controls-row">
+        <label>纵轴最大(m)
+          <input id="fftYMax" type="number" step="0.5" min="1.0" max="20.0" value="10.0">
+        </label>
+        <label>每Bin距离(m)
+          <input id="binResM" type="number" step="0.005" min="0.01" max="1.0" value="0.10">
+        </label>
+        <label>起始Bin
+          <input id="fftMinBin" type="number" step="1" min="0" max="63" value="2">
+        </label>
+        <label><input id="fftBgSub" type="checkbox" checked> 去静态背景</label>
+        <label><input id="fftOverlayZ" type="checkbox"> 叠加目标 |Z|</label>
+      </div>
+
+      <div class="canvas-wrap">
+        <canvas id="fftCanvas"></canvas>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  const PALETTE = [
+    '#38bdf8', '#22c55e', '#f59e0b', '#f43f5e',
+    '#a78bfa', '#14b8a6', '#fb923c', '#e879f9',
+    '#84cc16', '#facc15', '#60a5fa', '#fb7185'
+  ];
+  const NOISE_COLOR = '#64748b';
+  const MAX_HISTORY_MS = 130000;
+  const TRAIL_FRAMES = 8;
+
+  const els = {
+    hostInput: document.getElementById('hostInput'),
+    connBtn: document.getElementById('connBtn'),
+    pauseBtn: document.getElementById('pauseBtn'),
+    clearBtn: document.getElementById('clearBtn'),
+    recBtn: document.getElementById('recBtn'),
+    loadBtn: document.getElementById('loadBtn'),
+    fileInput: document.getElementById('fileInput'),
+    connDot: document.getElementById('connDot'),
+    connText: document.getElementById('connText'),
+    fpsVal: document.getElementById('fpsVal'),
+    ptVal: document.getElementById('ptVal'),
+    fftVal: document.getElementById('fftVal'),
+    rtVal: document.getElementById('rtVal'),
+    ftVal: document.getElementById('ftVal'),
+    seqVal: document.getElementById('seqVal'),
+    replayBar: document.getElementById('replayBar'),
+    rpPlayBtn: document.getElementById('rpPlayBtn'),
+    rpSlider: document.getElementById('rpSlider'),
+    rpInfo: document.getElementById('rpInfo'),
+    rpSpeed: document.getElementById('rpSpeed'),
+    rpExitBtn: document.getElementById('rpExitBtn'),
+    ringMode: document.getElementById('ringMode'),
+    dbscanEpsWrap: document.getElementById('dbscanEpsWrap'),
+    dbscanMinWrap: document.getElementById('dbscanMinWrap'),
+    dbEps: document.getElementById('dbEps'),
+    dbMin: document.getElementById('dbMin'),
+    showTargets: document.getElementById('showTargets'),
+    showTrails: document.getElementById('showTrails'),
+    showVel: document.getElementById('showVel'),
+    yCenter: document.getElementById('yCenter'),
+    xyRange: document.getElementById('xyRange'),
+    fftMode: document.getElementById('fftMode'),
+    fftYMax: document.getElementById('fftYMax'),
+    timeWin: document.getElementById('timeWin'),
+    smoothLevel: document.getElementById('smoothLevel'),
+    binResM: document.getElementById('binResM'),
+    fftMinBin: document.getElementById('fftMinBin'),
+    fftBgSub: document.getElementById('fftBgSub'),
+    fftOverlayZ: document.getElementById('fftOverlayZ'),
+    xYRange: document.getElementById('xYRange'),
+    xAutoY: document.getElementById('xAutoY'),
+    xShowPts: document.getElementById('xShowPts'),
+    cloudCanvas: document.getElementById('cloudCanvas'),
+    fftCanvas: document.getElementById('fftCanvas'),
+    xTimeCanvas: document.getElementById('xTimeCanvas')
+  };
+
+  const state = {
+    es: null,
+    connected: false,
+    paused: false,
+    recording: false,
+    recordedLines: [],
+    replayMode: false,
+    replayFrames: [],
+    replayIdx: 0,
+    replayPlaying: false,
+    replayTimer: null,
+    latestFrame: null,
+    latestClusters: [],
+    trail: [],
+    history: [], // { tMs, rt: [...], p: [...], f: [...] }
+    fpsTicks: [],
+    hoverFft: null,
+    hoverX: null,
+    needsRender: true
+  };
+
+  try {
+    const savedHost = localStorage.getItem('radar_viewer_host');
+    if (savedHost) els.hostInput.value = savedHost;
+  } catch (_) {}
+
+  function colorForId(id) {
+    if (id < 0) return NOISE_COLOR;
+    return PALETTE[Math.abs(id) % PALETTE.length];
+  }
+
+  function normalizeBaseUrl(raw) {
+    let s = raw.trim();
+    if (!s) s = '192.168.0.103';
+    if (!/^https?:\/\//i.test(s)) s = 'http://' + s;
+    return s.replace(/\/+$/, '');
+  }
+
+  function setConnStatus(kind, text) {
+    els.connDot.className = 'dot' + (kind ? ' ' + kind : '');
+    els.connText.textContent = text;
+  }
+
+  function disconnectStream() {
+    if (state.es) {
+      state.es.close();
+      state.es = null;
+    }
+    state.connected = false;
+    els.connBtn.textContent = '连接';
+    els.connBtn.className = 'btn-primary';
+    setConnStatus('', '未连接');
+  }
+
+  function connectStream() {
+    exitReplay();
+    disconnectStream();
+    const rawHost = els.hostInput.value.trim();
+    try { localStorage.setItem('radar_viewer_host', rawHost); } catch (_) {}
+    const url = normalizeBaseUrl(rawHost) + '/radar/stream';
+    setConnStatus('warn', '连接中...');
+    els.connBtn.textContent = '断开';
+    els.connBtn.className = 'btn-danger';
+
+    const es = new EventSource(url);
+    state.es = es;
+    es.onopen = () => {
+      state.connected = true;
+      setConnStatus('ok', '已连接');
+    };
+    es.onmessage = (ev) => {
+      try {
+        const frame = JSON.parse(ev.data);
+        if (state.recording) {
+          state.recordedLines.push(JSON.stringify({ wallMs: Date.now(), ...frame }));
+        }
+        if (!state.paused) {
+          ingestFrame(frame, Date.now());
+        }
+      } catch (_) {}
+    };
+    es.onerror = () => {
+      if (state.es === es) {
+        state.connected = false;
+        setConnStatus('err', '重连中...');
+      }
+    };
+  }
+
+  function computeClusters(points) {
+    const mode = els.ringMode.value;
+    if (mode === 'off' || !points || points.length === 0) return [];
+
+    const groups = new Map();
+    if (mode === 'radar') {
+      for (const p of points) {
+        const cid = p[3];
+        if (cid < 0) continue;
+        if (!groups.has(cid)) groups.set(cid, []);
+        groups.get(cid).push(p);
+      }
+    } else {
+      const eps = Math.max(0.05, parseFloat(els.dbEps.value) || 0.45);
+      const eps2 = eps * eps;
+      const minPts = Math.max(2, parseInt(els.dbMin.value, 10) || 3);
+      const n = points.length;
+      const labels = new Int32Array(n).fill(-2);
+      let cid = 0;
+
+      const regionQuery = (idx) => {
+        const res = [];
+        const a = points[idx];
+        for (let j = 0; j < n; ++j) {
+          const b = points[j];
+          const dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+          if (dx * dx + dy * dy + dz * dz <= eps2) res.push(j);
+        }
+        return res;
+      };
+
+      for (let i = 0; i < n; ++i) {
+        if (labels[i] !== -2) continue;
+        const neigh = regionQuery(i);
+        if (neigh.length < minPts) {
+          labels[i] = -1;
+          continue;
+        }
+        labels[i] = cid;
+        const queue = neigh.slice();
+        for (let k = 0; k < queue.length; ++k) {
+          const q = queue[k];
+          if (labels[q] === -1) labels[q] = cid;
+          if (labels[q] !== -2) continue;
+          labels[q] = cid;
+          const n2 = regionQuery(q);
+          if (n2.length >= minPts) {
+            for (const x of n2) queue.push(x);
+          }
+        }
+        ++cid;
+      }
+
+      for (let i = 0; i < n; ++i) {
+        const c = labels[i];
+        if (c < 0) continue;
+        if (!groups.has(c)) groups.set(c, []);
+        groups.get(c).push(points[i]);
+      }
+    }
+
+    const clusters = [];
+    for (const [id, pts] of groups.entries()) {
+      let sx = 0, sy = 0, sz = 0, sv = 0;
+      for (const p of pts) {
+        sx += p[0]; sy += p[1]; sz += p[2]; sv += p[4];
+      }
+      const cnt = pts.length;
+      const cx = sx / cnt, cy = sy / cnt, cz = sz / cnt;
+      let rXY = 0;
+      for (const p of pts) {
+        rXY = Math.max(rXY, Math.hypot(p[0] - cx, p[1] - cy));
+      }
+      clusters.push({
+        id,
+        count: cnt,
+        cx, cy, cz,
+        rXY: rXY + 0.12,
+        avgVel: sv / cnt,
+        pts
+      });
+    }
+    clusters.sort((a, b) => a.id - b.id);
+    return clusters;
+  }
+
+  function ingestFrame(frame, wallMs) {
+    const nowPerf = performance.now();
+    state.fpsTicks.push(nowPerf);
+    while (state.fpsTicks.length && nowPerf - state.fpsTicks[0] > 1000) {
+      state.fpsTicks.shift();
+    }
+    els.fpsVal.textContent = String(state.fpsTicks.length);
+
+    const pts = Array.isArray(frame.p) ? frame.p : [];
+    const rts = Array.isArray(frame.rt) ? frame.rt : [];
+    const fftBins = Array.isArray(frame.f) ? frame.f : [];
+    const clusters = computeClusters(pts);
+
+    state.latestFrame = frame;
+    state.latestClusters = clusters;
+
+    if (pts.length > 0 || rts.length > 0) {
+      state.trail.push({ p: pts, rt: rts });
+      while (state.trail.length > TRAIL_FRAMES) state.trail.shift();
+    }
+
+    const tMs = Number.isFinite(wallMs) ? wallMs : Date.now();
+    state.history.push({ tMs, rt: rts, p: pts, f: fftBins });
+    const cutoff = tMs - MAX_HISTORY_MS;
+    while (state.history.length > 0 && state.history[0].tMs < cutoff) {
+      state.history.shift();
+    }
+
+    els.ptVal.textContent = String(pts.length);
+    els.fftVal.textContent = String(fftBins.length);
+    els.rtVal.textContent = String(rts.length);
+    els.ftVal.textContent = String(frame.fn ?? 0);
+    els.seqVal.textContent = String(frame.seq ?? '-');
+
+    state.needsRender = true;
+  }
+
+  function resizeCanvas(canvas) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(100, Math.floor(rect.width * dpr));
+    const h = Math.max(100, Math.floor(rect.height * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return { ctx, w: rect.width, h: rect.height };
+  }
+
+  // Bidirectional zero-phase EMA smoothing per contiguous time segment
+  function smoothSeriesY(pts, alpha, gapMs = 1200) {
+    if (!pts.length || alpha <= 0) return pts.map((p) => ({ ...p }));
+    const out = pts.map((p) => ({ ...p }));
+    const segs = [];
+    let start = 0;
+    for (let i = 1; i < out.length; ++i) {
+      if (out[i].tMs !== undefined && out[i - 1].tMs !== undefined &&
+          out[i].tMs - out[i - 1].tMs > gapMs) {
+        segs.push([start, i]);
+        start = i;
+      }
+    }
+    segs.push([start, out.length]);
+
+    const a = Math.min(0.95, Math.max(0.05, alpha));
+    for (const [s, e] of segs) {
+      if (e - s < 2) continue;
+      // Forward pass
+      let acc = out[s].v;
+      for (let i = s + 1; i < e; ++i) {
+        acc = a * acc + (1 - a) * out[i].v;
+        out[i].v = acc;
+      }
+      // Backward pass (zero phase lag & extra smoothness)
+      acc = out[e - 1].v;
+      for (let i = e - 2; i >= s; --i) {
+        acc = a * acc + (1 - a) * out[i].v;
+        out[i].v = acc;
+      }
+    }
+    return out;
+  }
+
+  // Catmull-Rom cubic Bezier spline across screen-space points [{x, y, tMs?}]
+  function drawSmoothPath(ctx, pts, gapMs = 1200, tension = 0.5) {
+    if (pts.length < 2) return;
+    const segs = [];
+    let start = 0;
+    for (let i = 1; i < pts.length; ++i) {
+      if (pts[i].tMs !== undefined && pts[i - 1].tMs !== undefined &&
+          pts[i].tMs - pts[i - 1].tMs > gapMs) {
+        segs.push(pts.slice(start, i));
+        start = i;
+      }
+    }
+    segs.push(pts.slice(start));
+
+    ctx.beginPath();
+    for (const seg of segs) {
+      if (seg.length < 2) continue;
+      ctx.moveTo(seg[0].x, seg[0].y);
+      if (seg.length === 2) {
+        ctx.lineTo(seg[1].x, seg[1].y);
+        continue;
+      }
+      const k = tension / 3;
+      for (let i = 0; i < seg.length - 1; ++i) {
+        const p0 = seg[i > 0 ? i - 1 : i];
+        const p1 = seg[i];
+        const p2 = seg[i + 1];
+        const p3 = seg[i + 2 < seg.length ? i + 2 : seg.length - 1];
+
+        let cp1x = p1.x + (p2.x - p0.x) * k;
+        let cp1y = p1.y + (p2.y - p0.y) * k;
+        let cp2x = p2.x - (p3.x - p1.x) * k;
+        let cp2y = p2.y - (p3.y - p1.y) * k;
+
+        // Clamp Y control points gently to avoid overshoot spikes
+        const minY = Math.min(p1.y, p2.y);
+        const maxY = Math.max(p1.y, p2.y);
+        const pad = Math.abs(p2.y - p1.y) * 0.15;
+        cp1y = Math.max(minY - pad, Math.min(maxY + pad, cp1y));
+        cp2y = Math.max(minY - pad, Math.min(maxY + pad, cp2y));
+        cp1x = Math.max(p1.x, Math.min(p2.x, cp1x));
+        cp2x = Math.max(p1.x, Math.min(p2.x, cp2x));
+
+        ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, p2.x, p2.y);
+      }
+    }
+    ctx.stroke();
+  }
+
+  function drawPlane(ctx, rect, cfg) {
+    const { x, y, w, h } = rect;
+    const padL = 42, padR = 14, padT = 26, padB = 28;
+    const pw = Math.max(40, w - padL - padR);
+    const ph = Math.max(40, h - padT - padB);
+    const x0 = x + padL, y0 = y + padT;
+
+    const toPxX = (vx) => x0 + ((vx - cfg.xMin) / (cfg.xMax - cfg.xMin)) * pw;
+    const toPxY = (vy) => y0 + (1 - (vy - cfg.yMin) / (cfg.yMax - cfg.yMin)) * ph;
+
+    ctx.save();
+    ctx.fillStyle = '#070c17';
+    ctx.fillRect(x, y, w, h);
+
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = '600 12px sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(cfg.title, x0, y + 17);
+
+    ctx.beginPath();
+    ctx.rect(x0, y0, pw, ph);
+    ctx.clip();
+
+    ctx.strokeStyle = '#162032';
+    ctx.lineWidth = 1;
+    for (let gx = Math.ceil(cfg.xMin); gx <= Math.floor(cfg.xMax); gx += 1) {
+      const px = toPxX(gx);
+      ctx.beginPath(); ctx.moveTo(px, y0); ctx.lineTo(px, y0 + ph); ctx.stroke();
+    }
+    for (let gy = Math.ceil(cfg.yMin); gy <= Math.floor(cfg.yMax); gy += 1) {
+      const py = toPxY(gy);
+      ctx.beginPath(); ctx.moveTo(x0, py); ctx.lineTo(x0 + pw, py); ctx.stroke();
+    }
+
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 1.2;
+    if (cfg.xMin <= 0 && cfg.xMax >= 0) {
+      const px0 = toPxX(0);
+      ctx.beginPath(); ctx.moveTo(px0, y0); ctx.lineTo(px0, y0 + ph); ctx.stroke();
+    }
+    if (cfg.yMin <= 0 && cfg.yMax >= 0) {
+      const py0 = toPxY(0);
+      ctx.beginPath(); ctx.moveTo(x0, py0); ctx.lineTo(x0 + pw, py0); ctx.stroke();
+    }
+
+    if (cfg.xMin <= 0 && cfg.xMax >= 0 && cfg.yMin <= 0 && cfg.yMax >= 0) {
+      const ox = toPxX(0), oy = toPxY(0);
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath();
+      ctx.arc(ox, oy, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const frame = state.latestFrame;
+    if (els.showTrails.checked && state.trail.length > 1) {
+      const len = state.trail.length;
+      for (let fi = 0; fi < len - 1; ++fi) {
+        const alpha = 0.08 + 0.25 * ((fi + 1) / len);
+        const tr = state.trail[fi];
+        ctx.fillStyle = `rgba(148, 163, 184, ${alpha.toFixed(2)})`;
+        for (const pt of tr.p) {
+          const px = toPxX(cfg.getX(pt));
+          const py = toPxY(cfg.getY(pt));
+          ctx.fillRect(px - 1.2, py - 1.2, 2.4, 2.4);
+        }
+      }
+    }
+
+    if (frame && Array.isArray(frame.p)) {
+      const ringMode = els.ringMode.value;
+      for (const pt of frame.p) {
+        const px = toPxX(cfg.getX(pt));
+        const py = toPxY(cfg.getY(pt));
+        let col = '#38bdf8';
+        if (ringMode === 'radar') col = colorForId(pt[3]);
+        else if (ringMode === 'dbscan') {
+          col = NOISE_COLOR;
+          for (const cl of state.latestClusters) {
+            if (cl.pts.includes(pt)) { col = colorForId(cl.id); break; }
+          }
+        }
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.arc(px, py, 3.0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    const scaleX = pw / (cfg.xMax - cfg.xMin);
+    const scaleY = ph / (cfg.yMax - cfg.yMin);
+    for (const cl of state.latestClusters) {
+      const cx = toPxX(cfg.getClusterX(cl));
+      const cy = toPxY(cfg.getClusterY(cl));
+      const rMeters = cfg.getClusterR(cl);
+      const rx = Math.max(12, rMeters * scaleX);
+      const ry = Math.max(12, rMeters * scaleY);
+      const col = colorForId(cl.id);
+
+      ctx.save();
+      ctx.strokeStyle = col;
+      ctx.fillStyle = col + '22';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+
+      const badge = `C${cl.id} · ${cl.count}点 · Z=${cl.cz.toFixed(2)}m`;
+      ctx.font = '600 11px sans-serif';
+      const tw = ctx.measureText(badge).width + 8;
+      const bx = Math.min(x0 + pw - tw - 2, Math.max(x0 + 2, cx - tw / 2));
+      const by = Math.max(y0 + 2, cy - ry - 18);
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+      ctx.fillRect(bx, by, tw, 16);
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(bx, by, tw, 16);
+      ctx.fillStyle = '#f8fafc';
+      ctx.textAlign = 'left';
+      ctx.fillText(badge, bx + 4, by + 11.5);
+    }
+
+    if (els.showTargets.checked && frame && Array.isArray(frame.rt)) {
+      const showV = els.showVel.checked;
+      for (let i = 0; i < frame.rt.length; ++i) {
+        const tg = frame.rt[i];
+        const tid = tg[3] ?? i;
+        const col = colorForId(tid);
+        const px = toPxX(cfg.getX(tg));
+        const py = toPxY(cfg.getY(tg));
+
+        ctx.strokeStyle = '#ffffff';
+        ctx.fillStyle = col;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(px, py - 7);
+        ctx.lineTo(px + 7, py);
+        ctx.lineTo(px, py + 7);
+        ctx.lineTo(px - 7, py);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        const velStr = showV ? ` v=${(tg[4] || 0).toFixed(2)}` : '';
+        const lbl = `T${tid} (${tg[0].toFixed(2)},${tg[1].toFixed(2)},${tg[2].toFixed(2)})${velStr}`;
+        ctx.font = '600 11px sans-serif';
+        const lw = ctx.measureText(lbl).width + 8;
+        const lx = Math.min(x0 + pw - lw - 2, Math.max(x0 + 2, px + 9));
+        const ly = Math.max(y0 + 2, py - 8);
+        ctx.fillStyle = 'rgba(2, 6, 23, 0.85)';
+        ctx.fillRect(lx, ly, lw, 16);
+        ctx.fillStyle = '#f8fafc';
+        ctx.textAlign = 'left';
+        ctx.fillText(lbl, lx + 4, ly + 11.5);
+      }
+    }
+
+    ctx.restore();
+
+    ctx.strokeStyle = '#263449';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x0, y0, pw, ph);
+
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '11px sans-serif';
+    ctx.textAlign = 'center';
+    for (let gx = Math.ceil(cfg.xMin); gx <= Math.floor(cfg.xMax); gx += 1) {
+      ctx.fillText(String(gx), toPxX(gx), y0 + ph + 14);
+    }
+    ctx.textAlign = 'right';
+    for (let gy = Math.ceil(cfg.yMin); gy <= Math.floor(cfg.yMax); gy += 1) {
+      ctx.fillText(String(gy), x0 - 6, toPxY(gy) + 4);
+    }
+    ctx.fillStyle = '#64748b';
+    ctx.textAlign = 'right';
+    ctx.fillText(cfg.xLabel, x0 + pw, y0 + ph + 24);
+    ctx.textAlign = 'left';
+    ctx.fillText(cfg.yLabel, x + 6, y0 + 10);
+  }
+
+  function renderCloudCanvas() {
+    const { ctx, w, h } = resizeCanvas(els.cloudCanvas);
+    ctx.clearRect(0, 0, w, h);
+
+    const xyR = Math.max(1.0, parseFloat(els.xyRange.value) || 3.0);
+    const yCenter = els.yCenter.checked;
+    const yMin = yCenter ? -xyR : 0;
+    const yMax = yCenter ? xyR : xyR * 2;
+
+    const planeXY = {
+      title: 'X-Y 俯视平面 (横=X 门宽, 纵=Y 进深)',
+      xMin: -xyR, xMax: xyR, yMin, yMax,
+      xLabel: 'X (m)', yLabel: 'Y (m)',
+      getX: (a) => a[0], getY: (a) => a[1],
+      getClusterX: (c) => c.cx, getClusterY: (c) => c.cy, getClusterR: (c) => c.rXY
+    };
+
+    drawPlane(ctx, { x: 0, y: 0, w, h }, planeXY);
+  }
+
+  function renderFftCurveCanvas() {
+    const { ctx, w, h } = resizeCanvas(els.fftCanvas);
+    ctx.clearRect(0, 0, w, h);
+
+    const padL = 50, padR = 18, padT = 22, padB = 28;
+    const pw = Math.max(60, w - padL - padR);
+    const ph = Math.max(50, h - padT - padB);
+    const x0 = padL, y0 = padT;
+
+    ctx.fillStyle = '#070c17';
+    ctx.fillRect(0, 0, w, h);
+
+    const mode = els.fftMode.value;
+    const binRes = Math.max(0.01, parseFloat(els.binResM.value) || 0.10);
+    const minBin = Math.max(0, Math.min(62, parseInt(els.fftMinBin.value, 10) || 0));
+    const smoothAlpha = parseFloat(els.smoothLevel.value) || 0;
+    const bgSub = els.fftBgSub.checked;
+    const overlayZ = els.fftOverlayZ.checked;
+    const winSec = parseFloat(els.timeWin.value) || 30;
+    const winMs = winSec * 1000;
+
+    const hist = state.history;
+    const tEnd = hist.length ? hist[hist.length - 1].tMs : Date.now();
+    const tStart = tEnd - winMs;
+    const winSamples = hist.filter((s) => s.tMs >= tStart && s.f && s.f.length > 0);
+    const numBins = winSamples.length ? winSamples[winSamples.length - 1].f.length : 64;
+
+    // Optional per-bin background mean over visible window
+    let bgMean = null;
+    if (bgSub && winSamples.length > 0) {
+      bgMean = new Float32Array(numBins);
+      const cnt = new Uint16Array(numBins);
+      for (const s of winSamples) {
+        const limit = Math.min(numBins, s.f.length);
+        for (let b = 0; b < limit; ++b) {
+          bgMean[b] += s.f[b];
+          cnt[b] += 1;
+        }
+      }
+      for (let b = 0; b < numBins; ++b) {
+        if (cnt[b] > 0) bgMean[b] /= cnt[b];
+      }
+    }
+
+    if (mode === 'spectrum') {
+      // Real-time smoothed 1D Range Spectrum curve (dB vs Distance)
+      const avgWindow = Math.max(1, Math.round(1 + smoothAlpha * 6));
+      const recent = winSamples.slice(-avgWindow);
+      const spec = [];
+      let peakBin = minBin, peakVal = -Infinity;
+
+      for (let b = 0; b < numBins; ++b) {
+        let sum = 0, c = 0;
+        for (const s of recent) {
+          if (b < s.f.length) {
+            sum += bgMean ? (s.f[b] - bgMean[b]) : s.f[b];
+            ++c;
+          }
+        }
+        const v = c > 0 ? sum / c : 0;
+        const dist = b * binRes;
+        spec.push({ tMs: b, dist, v });
+        if (b >= minBin && v > peakVal) {
+          peakVal = v;
+          peakBin = b;
+        }
+      }
+      const yMin = bgSub ? -20 : 0;
+      const yMax = bgSub ? 50 : 90;
+
+      const xMaxM = Math.max(0.5, (numBins - 1) * binRes);
+      const toPxX = (d) => x0 + (d / xMaxM) * pw;
+      const toPxY = (v) => y0 + (1 - (v - yMin) / (yMax - yMin)) * ph;
+
+      // Grid & axes
+      ctx.strokeStyle = '#162032';
+      ctx.lineWidth = 1;
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '11px sans-serif';
+      ctx.textAlign = 'right';
+      for (let i = 0; i <= 5; ++i) {
+        const val = yMin + ((yMax - yMin) * i) / 5;
+        const py = toPxY(val);
+        ctx.beginPath(); ctx.moveTo(x0, py); ctx.lineTo(x0 + pw, py); ctx.stroke();
+        ctx.fillText(val.toFixed(1), x0 - 6, py + 4);
+      }
+      ctx.textAlign = 'center';
+      for (let i = 0; i <= 6; ++i) {
+        const d = (xMaxM * i) / 6;
+        const px = toPxX(d);
+        ctx.beginPath(); ctx.moveTo(px, y0); ctx.lineTo(px, y0 + ph); ctx.stroke();
+        ctx.fillText(`${d.toFixed(2)}m`, px, y0 + ph + 15);
+      }
+
+      ctx.save();
+      ctx.beginPath(); ctx.rect(x0, y0, pw, ph); ctx.clip();
+
+      if (recent.length > 0) {
+        const pts = spec.map((p) => ({ x: toPxX(p.dist), y: toPxY(p.v) }));
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 2.4;
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        drawSmoothPath(ctx, pts, 999, 0.5);
+
+        // Peak marker
+        const pkX = toPxX(peakBin * binRes);
+        const pkY = toPxY(peakVal);
+        ctx.fillStyle = '#f59e0b';
+        ctx.beginPath(); ctx.arc(pkX, pkY, 4.5, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = '600 11px sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText(`Peak: ${(peakBin * binRes).toFixed(2)}m (Bin ${peakBin}, ${peakVal.toFixed(1)}dB)`,
+                     Math.min(x0 + pw - 210, pkX + 8), Math.max(y0 + 14, pkY - 6));
+      }
+
+      if (state.hoverFft) {
+        const { x: hx, y: hy } = state.hoverFft;
+        if (hx >= x0 && hx <= x0 + pw && hy >= y0 && hy <= y0 + ph) {
+          ctx.strokeStyle = 'rgba(226, 232, 240, 0.45)';
+          ctx.lineWidth = 1;
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath(); ctx.moveTo(hx, y0); ctx.lineTo(hx, y0 + ph); ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(x0, hy); ctx.lineTo(x0 + pw, hy); ctx.stroke();
+          ctx.setLineDash([]);
+          const d = ((hx - x0) / pw) * xMaxM;
+          const b = Math.min(numBins - 1, Math.max(0, Math.round(d / binRes)));
+          const db = spec[b] ? spec[b].v : 0;
+          const tip = `Bin ${b} (${(b * binRes).toFixed(2)}m): ${db.toFixed(1)} dB`;
+          ctx.font = '600 11px sans-serif';
+          const tw = ctx.measureText(tip).width + 10;
+          const tx = Math.min(x0 + pw - tw - 4, hx + 8);
+          const ty = Math.max(y0 + 4, hy - 22);
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+          ctx.fillRect(tx, ty, tw, 18);
+          ctx.fillStyle = '#f8fafc';
+          ctx.textAlign = 'left';
+          ctx.fillText(tip, tx + 5, ty + 13);
+        }
+      }
+
+      ctx.restore();
+      ctx.strokeStyle = '#263449';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x0, y0, pw, ph);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '11px sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText(`纵轴=幅度 (dB)${bgSub ? ' · 已去背景' : ''}`, x0 + 6, y0 + 13);
+      return;
+    }
+
+    // Range-Time smooth curve mode: extract strongest peak distance per frame
+    const rawPeakSeries = [];
+    for (const s of winSamples) {
+      let bestB = -1, bestV = -Infinity;
+      const limit = s.f.length;
+      for (let b = minBin; b < limit; ++b) {
+        const v = bgMean ? (s.f[b] - bgMean[b]) : s.f[b];
+        if (v > bestV) { bestV = v; bestB = b; }
+      }
+      if (bestB < 0) continue;
+      // Parabolic sub-bin interpolation for smooth continuous distance
+      let subB = bestB;
+      if (bestB > minBin && bestB + 1 < limit) {
+        const yL = bgMean ? (s.f[bestB - 1] - bgMean[bestB - 1]) : s.f[bestB - 1];
+        const yC = bestV;
+        const yR = bgMean ? (s.f[bestB + 1] - bgMean[bestB + 1]) : s.f[bestB + 1];
+        const denom = 2 * (yL - 2 * yC + yR);
+        if (Math.abs(denom) > 1e-4) {
+          const delta = Math.max(-0.5, Math.min(0.5, (yL - yR) / denom));
+          subB = bestB + delta;
+        }
+      }
+      rawPeakSeries.push({ tMs: s.tMs, v: subB * binRes, db: bestV, bin: bestB });
+    }
+
+    const smoothed = smoothSeriesY(rawPeakSeries, smoothAlpha);
+
+    const yMin = 0;
+    const yMax = Math.max(1.0, parseFloat(els.fftYMax.value) || 10.0);
+
+    const toPxX = (tMs) => x0 + ((tMs - tStart) / winMs) * pw;
+    const toPxY = (v) => y0 + (1 - (v - yMin) / (yMax - yMin)) * ph;
+
+    // Grid & axes
+    ctx.strokeStyle = '#162032';
+    ctx.lineWidth = 1;
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '11px sans-serif';
+    ctx.textAlign = 'right';
+    for (let i = 0; i <= 5; ++i) {
+      const val = yMin + ((yMax - yMin) * i) / 5;
+      const py = toPxY(val);
+      ctx.beginPath(); ctx.moveTo(x0, py); ctx.lineTo(x0 + pw, py); ctx.stroke();
+      ctx.fillText(val.toFixed(2), x0 - 6, py + 4);
+    }
+    ctx.textAlign = 'center';
+    for (let i = 0; i <= 6; ++i) {
+      const frac = i / 6;
+      const px = x0 + frac * pw;
+      const secRel = -winSec * (1 - frac);
+      ctx.beginPath(); ctx.moveTo(px, y0); ctx.lineTo(px, y0 + ph); ctx.stroke();
+      ctx.fillText(secRel === 0 ? '现在' : `${secRel.toFixed(0)}s`, px, y0 + ph + 15);
+    }
+
+    ctx.save();
+    ctx.beginPath(); ctx.rect(x0, y0, pw, ph); ctx.clip();
+
+    // Optional tracked target |Z| overlay
+    if (overlayZ) {
+      const zSeries = new Map();
+      for (const s of hist) {
+        if (s.tMs < tStart) continue;
+        for (let i = 0; i < s.rt.length; ++i) {
+          const tg = s.rt[i];
+          const id = tg[3] ?? i;
+          if (!zSeries.has(id)) zSeries.set(id, []);
+          zSeries.get(id).push({ tMs: s.tMs, v: Math.abs(tg[2]) });
+        }
+      }
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([5, 4]);
+      for (const [id, arr] of zSeries.entries()) {
+        const smZ = smoothSeriesY(arr, smoothAlpha);
+        const pts = smZ.map((p) => ({ x: toPxX(p.tMs), y: toPxY(p.v), tMs: p.tMs }));
+        ctx.strokeStyle = colorForId(id);
+        drawSmoothPath(ctx, pts, 1200, 0.5);
+      }
+      ctx.setLineDash([]);
+    }
+
+    // Main smooth Range FFT peak curve
+    if (smoothed.length >= 2) {
+      const pts = smoothed.map((p) => ({ x: toPxX(p.tMs), y: toPxY(p.v), tMs: p.tMs }));
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2.4;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      drawSmoothPath(ctx, pts, 1200, 0.5);
+
+      const last = smoothed[smoothed.length - 1];
+      const lx = toPxX(last.tMs), ly = toPxY(last.v);
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath(); ctx.arc(lx, ly, 4, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '600 11px sans-serif';
+      ctx.textAlign = 'right';
+      ctx.fillText(`${last.v.toFixed(2)} m`, Math.min(x0 + pw - 6, lx - 8), Math.max(y0 + 14, ly - 6));
+    }
+
+    if (state.hoverFft) {
+      const { x: hx, y: hy } = state.hoverFft;
+      if (hx >= x0 && hx <= x0 + pw && hy >= y0 && hy <= y0 + ph) {
+        ctx.strokeStyle = 'rgba(226, 232, 240, 0.45)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath(); ctx.moveTo(hx, y0); ctx.lineTo(hx, y0 + ph); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(x0, hy); ctx.lineTo(x0 + pw, hy); ctx.stroke();
+        ctx.setLineDash([]);
+        const secOff = -winSec * (1 - (hx - x0) / pw);
+        const val = yMin + (1 - (hy - y0) / ph) * (yMax - yMin);
+        const tip = `${secOff.toFixed(1)}s , ${val.toFixed(2)} m`;
+        ctx.font = '600 11px sans-serif';
+        const tw = ctx.measureText(tip).width + 10;
+        const tx = Math.min(x0 + pw - tw - 4, hx + 8);
+        const ty = Math.max(y0 + 4, hy - 22);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+        ctx.fillRect(tx, ty, tw, 18);
+        ctx.fillStyle = '#f8fafc';
+        ctx.textAlign = 'left';
+        ctx.fillText(tip, tx + 5, ty + 13);
+      }
+    }
+
+    ctx.restore();
+    ctx.strokeStyle = '#263449';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x0, y0, pw, ph);
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '11px sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(`纵轴=峰值距离 (m)${bgSub ? ' · 已去背景' : ''}`, x0 + 6, y0 + 13);
+  }
+
+  function renderXTimeCanvas() {
+    const { ctx, w, h } = resizeCanvas(els.xTimeCanvas);
+    ctx.clearRect(0, 0, w, h);
+
+    const padL = 50, padR = 18, padT = 22, padB = 28;
+    const pw = Math.max(60, w - padL - padR);
+    const ph = Math.max(50, h - padT - padB);
+    const x0 = padL, y0 = padT;
+
+    ctx.fillStyle = '#070c17';
+    ctx.fillRect(0, 0, w, h);
+
+    const winSec = parseFloat(els.timeWin.value) || 30;
+    const winMs = winSec * 1000;
+    const smoothAlpha = parseFloat(els.smoothLevel.value) || 0;
+    const autoY = els.xAutoY.checked;
+    const showPts = els.xShowPts.checked;
+    const hist = state.history;
+    const tEnd = hist.length ? hist[hist.length - 1].tMs : Date.now();
+    const tStart = tEnd - winMs;
+
+    const xSeries = new Map();
+    let yMin = Infinity, yMax = -Infinity;
+    for (const s of hist) {
+      if (s.tMs < tStart) continue;
+      for (let i = 0; i < s.rt.length; ++i) {
+        const tg = s.rt[i];
+        const id = tg[3] ?? i;
+        if (!xSeries.has(id)) xSeries.set(id, []);
+        xSeries.get(id).push({ tMs: s.tMs, v: tg[0] });
+        if (tg[0] < yMin) yMin = tg[0];
+        if (tg[0] > yMax) yMax = tg[0];
+      }
+      if (showPts) {
+        for (const p of s.p) {
+          if (p[0] < yMin) yMin = p[0];
+          if (p[0] > yMax) yMax = p[0];
+        }
+      }
+    }
+
+    if (!autoY) {
+      const xr = Math.max(0.5, parseFloat(els.xYRange.value) || 3.0);
+      yMin = -xr;
+      yMax = xr;
+    } else if (!Number.isFinite(yMin) || !Number.isFinite(yMax)) {
+      yMin = -3.0; yMax = 3.0;
+    } else {
+      const span = Math.max(1.0, yMax - yMin);
+      yMin = Math.floor((yMin - span * 0.15) * 10) / 10;
+      yMax = Math.ceil((yMax + span * 0.15) * 10) / 10;
+    }
+
+    const toPxX = (tMs) => x0 + ((tMs - tStart) / winMs) * pw;
+    const toPxY = (v) => y0 + (1 - (v - yMin) / (yMax - yMin)) * ph;
+
+    // Grid & ticks
+    ctx.strokeStyle = '#162032';
+    ctx.lineWidth = 1;
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '11px sans-serif';
+    ctx.textAlign = 'right';
+    for (let i = 0; i <= 6; ++i) {
+      const val = yMin + ((yMax - yMin) * i) / 6;
+      const py = toPxY(val);
+      ctx.beginPath(); ctx.moveTo(x0, py); ctx.lineTo(x0 + pw, py); ctx.stroke();
+      ctx.fillText(val.toFixed(2), x0 - 6, py + 4);
+    }
+    ctx.textAlign = 'center';
+    for (let i = 0; i <= 6; ++i) {
+      const frac = i / 6;
+      const px = x0 + frac * pw;
+      const secRel = -winSec * (1 - frac);
+      ctx.beginPath(); ctx.moveTo(px, y0); ctx.lineTo(px, y0 + ph); ctx.stroke();
+      ctx.fillText(secRel === 0 ? '现在' : `${secRel.toFixed(0)}s`, px, y0 + ph + 15);
+    }
+
+    ctx.save();
+    ctx.beginPath(); ctx.rect(x0, y0, pw, ph); ctx.clip();
+
+    // X = 0 center reference line
+    if (yMin < 0 && yMax > 0) {
+      const py0 = toPxY(0);
+      ctx.strokeStyle = '#334155';
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath(); ctx.moveTo(x0, py0); ctx.lineTo(x0 + pw, py0); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    if (showPts) {
+      for (const s of hist) {
+        if (s.tMs < tStart) continue;
+        const px = toPxX(s.tMs);
+        for (const p of s.p) {
+          const py = toPxY(p[0]);
+          ctx.fillStyle = colorForId(p[3]) + '44';
+          ctx.fillRect(px - 1.4, py - 1.4, 2.8, 2.8);
+        }
+      }
+    }
+
+    // Smooth target X(t) curves
+    ctx.lineWidth = 2.4;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    for (const [id, arr] of xSeries.entries()) {
+      const col = colorForId(id);
+      const sm = smoothSeriesY(arr, smoothAlpha);
+      const pts = sm.map((p) => ({ x: toPxX(p.tMs), y: toPxY(p.v), tMs: p.tMs }));
+      ctx.strokeStyle = col;
+      drawSmoothPath(ctx, pts, 1200, 0.5);
+
+      const last = sm[sm.length - 1];
+      const lx = toPxX(last.tMs), ly = toPxY(last.v);
+      ctx.fillStyle = col;
+      ctx.beginPath(); ctx.arc(lx, ly, 4, 0, Math.PI * 2); ctx.fill();
+      ctx.font = '600 11px sans-serif';
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillText(`T${id}: ${last.v.toFixed(2)}m`, Math.min(x0 + pw - 6, lx - 8), Math.max(y0 + 14, ly - 6));
+    }
+
+    if (state.hoverX) {
+      const { x: hx, y: hy } = state.hoverX;
+      if (hx >= x0 && hx <= x0 + pw && hy >= y0 && hy <= y0 + ph) {
+        ctx.strokeStyle = 'rgba(226, 232, 240, 0.45)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath(); ctx.moveTo(hx, y0); ctx.lineTo(hx, y0 + ph); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(x0, hy); ctx.lineTo(x0 + pw, hy); ctx.stroke();
+        ctx.setLineDash([]);
+
+        const secOff = -winSec * (1 - (hx - x0) / pw);
+        const val = yMin + (1 - (hy - y0) / ph) * (yMax - yMin);
+        const tip = `${secOff.toFixed(1)}s , X=${val.toFixed(2)} m`;
+        ctx.font = '600 11px sans-serif';
+        const tw = ctx.measureText(tip).width + 10;
+        const tx = Math.min(x0 + pw - tw - 4, hx + 8);
+        const ty = Math.max(y0 + 4, hy - 22);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+        ctx.fillRect(tx, ty, tw, 18);
+        ctx.fillStyle = '#f8fafc';
+        ctx.textAlign = 'left';
+        ctx.fillText(tip, tx + 5, ty + 13);
+      }
+    }
+
+    ctx.restore();
+    ctx.strokeStyle = '#263449';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x0, y0, pw, ph);
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '11px sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText('纵轴=X 坐标 (m)', x0 + 6, y0 + 13);
+  }
+
+  // Controls events
+  els.connBtn.addEventListener('click', () => {
+    if (state.es) disconnectStream();
+    else connectStream();
+  });
+  els.hostInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') connectStream();
+  });
+  els.pauseBtn.addEventListener('click', () => {
+    state.paused = !state.paused;
+    els.pauseBtn.textContent = state.paused ? '继续' : '暂停';
+  });
+  els.clearBtn.addEventListener('click', () => {
+    state.history = [];
+    state.trail = [];
+    state.needsRender = true;
+  });
+
+  els.ringMode.addEventListener('change', () => {
+    const db = els.ringMode.value === 'dbscan';
+    els.dbscanEpsWrap.style.display = db ? '' : 'none';
+    els.dbscanMinWrap.style.display = db ? '' : 'none';
+    if (state.latestFrame) {
+      state.latestClusters = computeClusters(state.latestFrame.p || []);
+    }
+    state.needsRender = true;
+  });
+
+  [
+    els.dbEps, els.dbMin, els.showTargets, els.showTrails,
+    els.showVel, els.yCenter, els.xyRange,
+    els.fftMode, els.fftYMax, els.timeWin, els.smoothLevel, els.binResM,
+    els.fftMinBin, els.fftBgSub, els.fftOverlayZ,
+    els.xYRange, els.xAutoY, els.xShowPts
+  ].forEach((el) => el.addEventListener('change', () => {
+    if (state.latestFrame && (el === els.dbEps || el === els.dbMin)) {
+      state.latestClusters = computeClusters(state.latestFrame.p || []);
+    }
+    state.needsRender = true;
+  }));
+
+  // Recording JSONL
+  els.recBtn.addEventListener('click', () => {
+    if (!state.recording) {
+      state.recordedLines = [];
+      state.recording = true;
+      els.recBtn.textContent = '停止并导出';
+      els.recBtn.classList.add('active');
+    } else {
+      state.recording = false;
+      els.recBtn.textContent = '开始录制';
+      els.recBtn.classList.remove('active');
+      if (state.recordedLines.length > 0) {
+        const blob = new Blob([state.recordedLines.join('\n') + '\n'], { type: 'application/x-ndjson' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        const ts = new Date().toISOString().replace(/[:.]/g, '-');
+        a.download = `radar-${ts}.jsonl`;
+        a.click();
+        URL.revokeObjectURL(a.href);
+      }
+    }
+  });
+
+  // Replay JSONL
+  function stopReplayTimer() {
+    if (state.replayTimer) {
+      clearTimeout(state.replayTimer);
+      state.replayTimer = null;
+    }
+    state.replayPlaying = false;
+    els.rpPlayBtn.textContent = '播放';
+  }
+
+  function exitReplay() {
+    stopReplayTimer();
+    state.replayMode = false;
+    state.replayFrames = [];
+    els.replayBar.classList.remove('show');
+  }
+
+  function stepReplay() {
+    if (!state.replayPlaying || !state.replayMode) return;
+    if (state.replayIdx >= state.replayFrames.length) {
+      stopReplayTimer();
+      return;
+    }
+    const f = state.replayFrames[state.replayIdx];
+    ingestFrame(f, f.wallMs || f.ts || Date.now());
+    els.rpSlider.value = String(state.replayIdx);
+    els.rpInfo.textContent = `${state.replayIdx + 1} / ${state.replayFrames.length}`;
+    ++state.replayIdx;
+    if (state.replayIdx < state.replayFrames.length) {
+      const next = state.replayFrames[state.replayIdx];
+      const dtRaw = (next.wallMs && f.wallMs) ? (next.wallMs - f.wallMs) : 50;
+      const spd = parseFloat(els.rpSpeed.value) || 1;
+      const delay = Math.max(10, Math.min(500, dtRaw / spd));
+      state.replayTimer = setTimeout(stepReplay, delay);
+    } else {
+      stopReplayTimer();
+    }
+  }
+
+  els.loadBtn.addEventListener('click', () => els.fileInput.click());
+  els.fileInput.addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    const text = await file.text();
+    const frames = [];
+    for (const line of text.split(/\r?\n/)) {
+      const s = line.trim();
+      if (!s) continue;
+      try { frames.push(JSON.parse(s)); } catch (_) {}
+    }
+    e.target.value = '';
+    if (!frames.length) return;
+    disconnectStream();
+    state.history = [];
+    state.trail = [];
+    state.replayMode = true;
+    state.replayFrames = frames;
+    state.replayIdx = 0;
+    els.rpSlider.max = String(frames.length - 1);
+    els.rpSlider.value = '0';
+    els.rpInfo.textContent = `0 / ${frames.length}`;
+    els.replayBar.classList.add('show');
+    setConnStatus('warn', '回放模式');
+    ingestFrame(frames[0], frames[0].wallMs || frames[0].ts || Date.now());
+    els.rpInfo.textContent = `1 / ${frames.length}`;
+  });
+
+  els.rpPlayBtn.addEventListener('click', () => {
+    if (!state.replayMode) return;
+    if (state.replayPlaying) {
+      stopReplayTimer();
+    } else {
+      if (state.replayIdx >= state.replayFrames.length) {
+        state.replayIdx = 0;
+        state.history = [];
+        state.trail = [];
+      }
+      state.replayPlaying = true;
+      els.rpPlayBtn.textContent = '暂停';
+      stepReplay();
+    }
+  });
+  els.rpSlider.addEventListener('input', () => {
+    if (!state.replayMode) return;
+    stopReplayTimer();
+    const targetIdx = parseInt(els.rpSlider.value, 10) || 0;
+    state.history = [];
+    state.trail = [];
+    const startIdx = Math.max(0, targetIdx - 1200);
+    for (let i = startIdx; i <= targetIdx; ++i) {
+      const f = state.replayFrames[i];
+      ingestFrame(f, f.wallMs || f.ts || Date.now());
+    }
+    state.replayIdx = targetIdx;
+    els.rpInfo.textContent = `${targetIdx + 1} / ${state.replayFrames.length}`;
+  });
+  els.rpExitBtn.addEventListener('click', () => {
+    exitReplay();
+    setConnStatus('', '未连接');
+  });
+
+  // Hover on FFT & X-Time canvases
+  els.fftCanvas.addEventListener('mousemove', (e) => {
+    const r = els.fftCanvas.getBoundingClientRect();
+    state.hoverFft = { x: e.clientX - r.left, y: e.clientY - r.top };
+    state.needsRender = true;
+  });
+  els.fftCanvas.addEventListener('mouseleave', () => {
+    state.hoverFft = null;
+    state.needsRender = true;
+  });
+
+  els.xTimeCanvas.addEventListener('mousemove', (e) => {
+    const r = els.xTimeCanvas.getBoundingClientRect();
+    state.hoverX = { x: e.clientX - r.left, y: e.clientY - r.top };
+    state.needsRender = true;
+  });
+  els.xTimeCanvas.addEventListener('mouseleave', () => {
+    state.hoverX = null;
+    state.needsRender = true;
+  });
+
+  window.addEventListener('resize', () => { state.needsRender = true; });
+
+  function rafLoop() {
+    if (state.needsRender) {
+      state.needsRender = false;
+      renderCloudCanvas();
+      renderFftCurveCanvas();
+      renderXTimeCanvas();
+    }
+    requestAnimationFrame(rafLoop);
+  }
+  requestAnimationFrame(rafLoop);
+})();
+</script>
+</body>
+</html>

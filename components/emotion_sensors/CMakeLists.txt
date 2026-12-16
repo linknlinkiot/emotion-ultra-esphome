@@ -10,6 +10,8 @@ idf_component_register(
         emotion_opt3004
         emotion_shtxx
         esp_driver_usb_serial_jtag
+        esp_http_server
+        esp_timer
         freertos
         log
 )
