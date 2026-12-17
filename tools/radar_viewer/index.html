@@ -218,6 +218,9 @@
     <div class="pills">
       <span class="pill"><span id="connDot" class="dot"></span><strong id="connText">未连接</strong></span>
       <span class="pill">FPS <strong id="fpsVal">0</strong></span>
+      <span class="pill">进入 <strong id="inVal">0</strong></span>
+      <span class="pill">离开 <strong id="outVal">0</strong></span>
+      <span class="pill">净人数 <strong id="netVal">0</strong></span>
       <span class="pill">点云 <strong id="ptVal">0</strong></span>
       <span class="pill">FFT <strong id="fftVal">0</strong></span>
       <span class="pill">原始目标 <strong id="rtVal">0</strong></span>
@@ -247,7 +250,7 @@
     <div class="left-col">
       <div class="card pane pane-cloud">
         <div class="pane-head">
-          <span class="pane-title">点云渲染与聚类环圈 · X-Y 俯视图 (0x0A08 + 0x0A04)</span>
+          <span class="pane-title">点云渲染与聚类环圈 · 俯视图 (横=Y 门框 / 纵=X 进出)</span>
           <div class="grp">
             <label>环圈
               <select id="ringMode">
@@ -303,8 +306,11 @@
         <div class="grp">
           <label>显示模式
             <select id="fftMode">
-              <option value="range_time" selected>距离 - 时间曲线</option>
-              <option value="spectrum">实时频谱曲线 (dB - 距离)</option>
+              <option value="ridge_time" selected>效果2：距离-时间曲线 (0~10m)</option>
+              <option value="waterfall_lines">效果1：瀑布线阵 (2.5D 积累)</option>
+              <option value="persistence">效果3：频谱叠加余晖 (dB)</option>
+              <option value="heatmap">效果4：红外色温瀑布图 (蓝→红)</option>
+              <option value="spectrum">实时单帧频谱 (dB)</option>
             </select>
           </label>
           <label>时间窗
@@ -336,6 +342,14 @@
         <label>起始Bin
           <input id="fftMinBin" type="number" step="1" min="0" max="63" value="2">
         </label>
+        <label id="wfColormapWrap" style="display:none;">色温带
+          <select id="wfColormap">
+            <option value="jet" selected>Jet (MATLAB 蓝→红)</option>
+            <option value="ir_thermal">红外热成像 (暗蓝→红白)</option>
+            <option value="turbo">Turbo</option>
+            <option value="inferno">Inferno</option>
+          </select>
+        </label>
         <label><input id="fftBgSub" type="checkbox" checked> 去静态背景</label>
         <label><input id="fftOverlayZ" type="checkbox"> 叠加目标 |Z|</label>
       </div>
@@ -361,6 +375,58 @@
   const MAX_HISTORY_MS = 130000;
   const TRAIL_FRAMES = 8;
 
+  const wfOffCanvas = document.createElement('canvas');
+  const COLORMAPS = (() => {
+    const interpStops = (stops) => {
+      const lut = new Uint8ClampedArray(256 * 3);
+      for (let i = 0; i < 256; ++i) {
+        const t = i / 255;
+        let idx = 0;
+        while (idx < stops.length - 2 && t > stops[idx + 1][0]) ++idx;
+        const [t0, r0, g0, b0] = stops[idx];
+        const [t1, r1, g1, b1] = stops[idx + 1];
+        const u = t1 > t0 ? (t - t0) / (t1 - t0) : 0;
+        lut[i * 3] = Math.round(r0 + (r1 - r0) * u);
+        lut[i * 3 + 1] = Math.round(g0 + (g1 - g0) * u);
+        lut[i * 3 + 2] = Math.round(b0 + (b1 - b0) * u);
+      }
+      return lut;
+    };
+    return {
+      jet: interpStops([
+        [0.000, 0, 0, 127],
+        [0.125, 0, 0, 255],
+        [0.375, 0, 255, 255],
+        [0.625, 255, 255, 0],
+        [0.875, 255, 0, 0],
+        [1.000, 127, 0, 0]
+      ]),
+      ir_thermal: interpStops([
+        [0.00, 5, 8, 22],
+        [0.16, 12, 44, 132],
+        [0.34, 0, 168, 232],
+        [0.55, 40, 235, 130],
+        [0.72, 255, 220, 20],
+        [0.88, 255, 58, 18],
+        [1.00, 255, 245, 232]
+      ]),
+      turbo: interpStops([
+        [0.00, 48, 18, 59],
+        [0.25, 40, 188, 235],
+        [0.50, 162, 252, 60],
+        [0.75, 251, 126, 33],
+        [1.00, 122, 4, 3]
+      ]),
+      inferno: interpStops([
+        [0.00, 0, 0, 4],
+        [0.25, 87, 16, 110],
+        [0.50, 188, 55, 84],
+        [0.75, 249, 142, 9],
+        [1.00, 252, 255, 164]
+      ])
+    };
+  })();
+
   const els = {
     hostInput: document.getElementById('hostInput'),
     connBtn: document.getElementById('connBtn'),
@@ -372,6 +438,9 @@
     connDot: document.getElementById('connDot'),
     connText: document.getElementById('connText'),
     fpsVal: document.getElementById('fpsVal'),
+    inVal: document.getElementById('inVal'),
+    outVal: document.getElementById('outVal'),
+    netVal: document.getElementById('netVal'),
     ptVal: document.getElementById('ptVal'),
     fftVal: document.getElementById('fftVal'),
     rtVal: document.getElementById('rtVal'),
@@ -401,6 +470,8 @@
     fftMinBin: document.getElementById('fftMinBin'),
     fftBgSub: document.getElementById('fftBgSub'),
     fftOverlayZ: document.getElementById('fftOverlayZ'),
+    wfColormapWrap: document.getElementById('wfColormapWrap'),
+    wfColormap: document.getElementById('wfColormap'),
     xYRange: document.getElementById('xYRange'),
     xAutoY: document.getElementById('xAutoY'),
     xShowPts: document.getElementById('xShowPts'),
@@ -616,6 +687,9 @@
     els.fftVal.textContent = String(fftBins.length);
     els.rtVal.textContent = String(rts.length);
     els.ftVal.textContent = String(frame.fn ?? 0);
+    els.inVal.textContent = String(frame.in ?? 0);
+    els.outVal.textContent = String(frame.out ?? 0);
+    els.netVal.textContent = String(frame.net ?? 0);
     els.seqVal.textContent = String(frame.seq ?? '-');
 
     state.needsRender = true;
@@ -669,6 +743,35 @@
     return out;
   }
 
+  function traceSmoothSegment(ctx, seg, tension = 0.5) {
+    if (seg.length === 2) {
+      ctx.lineTo(seg[1].x, seg[1].y);
+      return;
+    }
+    const k = tension / 3;
+    for (let i = 0; i < seg.length - 1; ++i) {
+      const p0 = seg[i > 0 ? i - 1 : i];
+      const p1 = seg[i];
+      const p2 = seg[i + 1];
+      const p3 = seg[i + 2 < seg.length ? i + 2 : seg.length - 1];
+
+      let cp1x = p1.x + (p2.x - p0.x) * k;
+      let cp1y = p1.y + (p2.y - p0.y) * k;
+      let cp2x = p2.x - (p3.x - p1.x) * k;
+      let cp2y = p2.y - (p3.y - p1.y) * k;
+
+      const minY = Math.min(p1.y, p2.y);
+      const maxY = Math.max(p1.y, p2.y);
+      const pad = Math.abs(p2.y - p1.y) * 0.15;
+      cp1y = Math.max(minY - pad, Math.min(maxY + pad, cp1y));
+      cp2y = Math.max(minY - pad, Math.min(maxY + pad, cp2y));
+      cp1x = Math.max(p1.x, Math.min(p2.x, cp1x));
+      cp2x = Math.max(p1.x, Math.min(p2.x, cp2x));
+
+      ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, p2.x, p2.y);
+    }
+  }
+
   // Catmull-Rom cubic Bezier spline across screen-space points [{x, y, tMs?}]
   function drawSmoothPath(ctx, pts, gapMs = 1200, tension = 0.5) {
     if (pts.length < 2) return;
@@ -687,33 +790,7 @@
     for (const seg of segs) {
       if (seg.length < 2) continue;
       ctx.moveTo(seg[0].x, seg[0].y);
-      if (seg.length === 2) {
-        ctx.lineTo(seg[1].x, seg[1].y);
-        continue;
-      }
-      const k = tension / 3;
-      for (let i = 0; i < seg.length - 1; ++i) {
-        const p0 = seg[i > 0 ? i - 1 : i];
-        const p1 = seg[i];
-        const p2 = seg[i + 1];
-        const p3 = seg[i + 2 < seg.length ? i + 2 : seg.length - 1];
-
-        let cp1x = p1.x + (p2.x - p0.x) * k;
-        let cp1y = p1.y + (p2.y - p0.y) * k;
-        let cp2x = p2.x - (p3.x - p1.x) * k;
-        let cp2y = p2.y - (p3.y - p1.y) * k;
-
-        // Clamp Y control points gently to avoid overshoot spikes
-        const minY = Math.min(p1.y, p2.y);
-        const maxY = Math.max(p1.y, p2.y);
-        const pad = Math.abs(p2.y - p1.y) * 0.15;
-        cp1y = Math.max(minY - pad, Math.min(maxY + pad, cp1y));
-        cp2y = Math.max(minY - pad, Math.min(maxY + pad, cp2y));
-        cp1x = Math.max(p1.x, Math.min(p2.x, cp1x));
-        cp2x = Math.max(p1.x, Math.min(p2.x, cp2x));
-
-        ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, p2.x, p2.y);
-      }
+      traceSmoothSegment(ctx, seg, tension);
     }
     ctx.stroke();
   }
@@ -772,6 +849,23 @@
     }
 
     const frame = state.latestFrame;
+    // Virtual doorway hysteresis threshold lines along vertical X axis (dx - dl, dx, dx + dl)
+    if (frame && Number.isFinite(frame.dx) && Number.isFinite(frame.dl) && frame.dl > 0) {
+      const dx = frame.dx, dl = frame.dl;
+      const pyB = toPxY(dx - dl), pyT = toPxY(dx + dl), pyC = toPxY(dx);
+      ctx.fillStyle = 'rgba(245, 158, 11, 0.06)';
+      ctx.fillRect(x0, Math.min(pyT, pyB), pw, Math.abs(pyB - pyT));
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.45)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([5, 4]);
+      for (const pyLine of [pyB, pyT]) {
+        ctx.beginPath(); ctx.moveTo(x0, pyLine); ctx.lineTo(x0 + pw, pyLine); ctx.stroke();
+      }
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.40)';
+      ctx.beginPath(); ctx.moveTo(x0, pyC); ctx.lineTo(x0 + pw, pyC); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
     if (els.showTrails.checked && state.trail.length > 1) {
       const len = state.trail.length;
       for (let fi = 0; fi < len - 1; ++fi) {
@@ -906,15 +1000,15 @@
 
     const xyR = Math.max(1.0, parseFloat(els.xyRange.value) || 3.0);
     const yCenter = els.yCenter.checked;
-    const yMin = yCenter ? -xyR : 0;
-    const yMax = yCenter ? xyR : xyR * 2;
+    const horizYMin = yCenter ? -xyR : 0;
+    const horizYMax = yCenter ? xyR : xyR * 2;
 
     const planeXY = {
-      title: 'X-Y 俯视平面 (横=X 门宽, 纵=Y 进深)',
-      xMin: -xyR, xMax: xyR, yMin, yMax,
-      xLabel: 'X (m)', yLabel: 'Y (m)',
-      getX: (a) => a[0], getY: (a) => a[1],
-      getClusterX: (c) => c.cx, getClusterY: (c) => c.cy, getClusterR: (c) => c.rXY
+      title: '俯视平面 (横=Y 门框左右, 纵=X 进出上下)',
+      xMin: horizYMin, xMax: horizYMax, yMin: -xyR, yMax: xyR,
+      xLabel: 'Y (m)', yLabel: 'X (m)',
+      getX: (a) => a[1], getY: (a) => a[0],
+      getClusterX: (c) => c.cy, getClusterY: (c) => c.cx, getClusterR: (c) => c.rXY
     };
 
     drawPlane(ctx, { x: 0, y: 0, w, h }, planeXY);
@@ -964,32 +1058,10 @@
       }
     }
 
-    if (mode === 'spectrum') {
-      // Real-time smoothed 1D Range Spectrum curve (dB vs Distance)
-      const avgWindow = Math.max(1, Math.round(1 + smoothAlpha * 6));
-      const recent = winSamples.slice(-avgWindow);
-      const spec = [];
-      let peakBin = minBin, peakVal = -Infinity;
-
-      for (let b = 0; b < numBins; ++b) {
-        let sum = 0, c = 0;
-        for (const s of recent) {
-          if (b < s.f.length) {
-            sum += bgMean ? (s.f[b] - bgMean[b]) : s.f[b];
-            ++c;
-          }
-        }
-        const v = c > 0 ? sum / c : 0;
-        const dist = b * binRes;
-        spec.push({ tMs: b, dist, v });
-        if (b >= minBin && v > peakVal) {
-          peakVal = v;
-          peakBin = b;
-        }
-      }
+    if (mode === 'spectrum' || mode === 'persistence') {
+      // Single-frame or Persistence overlay (dB vs Distance)
       const yMin = bgSub ? -20 : 0;
       const yMax = bgSub ? 50 : 90;
-
       const xMaxM = Math.max(0.5, (numBins - 1) * binRes);
       const toPxX = (d) => x0 + (d / xMaxM) * pw;
       const toPxY = (v) => y0 + (1 - (v - yMin) / (yMax - yMin)) * ph;
@@ -1017,15 +1089,63 @@
       ctx.save();
       ctx.beginPath(); ctx.rect(x0, y0, pw, ph); ctx.clip();
 
-      if (recent.length > 0) {
-        const pts = spec.map((p) => ({ x: toPxX(p.dist), y: toPxY(p.v) }));
-        ctx.strokeStyle = '#38bdf8';
-        ctx.lineWidth = 2.4;
-        ctx.lineJoin = 'round';
-        ctx.lineCap = 'round';
-        drawSmoothPath(ctx, pts, 999, 0.5);
+      const buildSpecPts = (fArr) => {
+        const raw = [];
+        for (let b = 0; b < numBins; ++b) {
+          const val = b < fArr.length ? (bgMean ? (fArr[b] - bgMean[b]) : fArr[b]) : 0;
+          raw.push({ tMs: b, v: val, dist: b * binRes });
+        }
+        const sm = smoothAlpha > 0 ? smoothSeriesY(raw, Math.min(0.65, smoothAlpha * 0.7), 999) : raw;
+        return sm;
+      };
 
-        // Peak marker
+      let latestSpec = null;
+      if (mode === 'persistence') {
+        const maxTraces = 32;
+        const traces = winSamples.length > maxTraces
+          ? winSamples.slice(winSamples.length - maxTraces)
+          : winSamples;
+        for (let ti = 0; ti < traces.length; ++ti) {
+          const isLast = (ti === traces.length - 1);
+          const sm = buildSpecPts(traces[ti].f);
+          if (isLast) latestSpec = sm;
+          const pts = sm.map((p) => ({ x: toPxX(p.dist), y: toPxY(p.v) }));
+          const frac = (ti + 1) / Math.max(1, traces.length);
+          ctx.strokeStyle = isLast
+            ? '#38bdf8'
+            : `rgba(56, 189, 248, ${(0.07 + 0.32 * frac * frac).toFixed(2)})`;
+          ctx.lineWidth = isLast ? 2.4 : 1.2;
+          ctx.lineJoin = 'round';
+          ctx.lineCap = 'round';
+          drawSmoothPath(ctx, pts, 999, 0.5);
+        }
+      } else {
+        const avgWindow = Math.max(1, Math.round(1 + smoothAlpha * 6));
+        const recent = winSamples.slice(-avgWindow);
+        if (recent.length > 0) {
+          const avgF = new Array(numBins).fill(0);
+          for (let b = 0; b < numBins; ++b) {
+            let sum = 0, c = 0;
+            for (const s of recent) {
+              if (b < s.f.length) { sum += s.f[b]; ++c; }
+            }
+            avgF[b] = c > 0 ? sum / c : 0;
+          }
+          latestSpec = buildSpecPts(avgF);
+          const pts = latestSpec.map((p) => ({ x: toPxX(p.dist), y: toPxY(p.v) }));
+          ctx.strokeStyle = '#38bdf8';
+          ctx.lineWidth = 2.4;
+          ctx.lineJoin = 'round';
+          ctx.lineCap = 'round';
+          drawSmoothPath(ctx, pts, 999, 0.5);
+        }
+      }
+
+      if (latestSpec) {
+        let peakBin = minBin, peakVal = -Infinity;
+        for (let b = minBin; b < latestSpec.length; ++b) {
+          if (latestSpec[b].v > peakVal) { peakVal = latestSpec[b].v; peakBin = b; }
+        }
         const pkX = toPxX(peakBin * binRes);
         const pkY = toPxY(peakVal);
         ctx.fillStyle = '#f59e0b';
@@ -1048,7 +1168,7 @@
           ctx.setLineDash([]);
           const d = ((hx - x0) / pw) * xMaxM;
           const b = Math.min(numBins - 1, Math.max(0, Math.round(d / binRes)));
-          const db = spec[b] ? spec[b].v : 0;
+          const db = latestSpec && latestSpec[b] ? latestSpec[b].v : 0;
           const tip = `Bin ${b} (${(b * binRes).toFixed(2)}m): ${db.toFixed(1)} dB`;
           ctx.font = '600 11px sans-serif';
           const tw = ctx.measureText(tip).width + 10;
@@ -1069,36 +1189,369 @@
       ctx.fillStyle = '#94a3b8';
       ctx.font = '11px sans-serif';
       ctx.textAlign = 'left';
-      ctx.fillText(`纵轴=幅度 (dB)${bgSub ? ' · 已去背景' : ''}`, x0 + 6, y0 + 13);
+      const titleTag = mode === 'persistence' ? '余晖叠加 · 纵轴=幅度 (dB)' : '纵轴=幅度 (dB)';
+      ctx.fillText(`${titleTag}${bgSub ? ' · 已去背景' : ''}`, x0 + 6, y0 + 13);
       return;
     }
 
-    // Range-Time smooth curve mode: extract strongest peak distance per frame
-    const rawPeakSeries = [];
-    for (const s of winSamples) {
-      let bestB = -1, bestV = -Infinity;
-      const limit = s.f.length;
-      for (let b = minBin; b < limit; ++b) {
-        const v = bgMean ? (s.f[b] - bgMean[b]) : s.f[b];
-        if (v > bestV) { bestV = v; bestB = b; }
+    if (mode === 'waterfall_lines') {
+      // Effect 1: MATLAB 2.5D waterfall line array (one smooth curve per incoming frame)
+      const maxLines = 36;
+      const lines = winSamples.length > maxLines
+        ? winSamples.slice(winSamples.length - maxLines)
+        : winSamples;
+      const mCount = lines.length;
+      const xMaxM = Math.max(0.5, (numBins - 1) * binRes);
+      const dbLo = bgSub ? -5 : 15;
+      const dbHi = bgSub ? 40 : 85;
+      const waveW = pw * 0.78;
+      const waveH = ph * 0.34;
+      const shiftX = pw * 0.20;
+      const shiftY = ph * 0.58;
+
+      // Bottom-front distance axis ticks
+      ctx.strokeStyle = '#162032';
+      ctx.lineWidth = 1;
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '11px sans-serif';
+      ctx.textAlign = 'center';
+      const baseLeftX = x0;
+      const baseBotY = y0 + ph;
+      for (let i = 0; i <= 5; ++i) {
+        const d = (xMaxM * i) / 5;
+        const fx = baseLeftX + (i / 5) * waveW;
+        const bx = fx + shiftX;
+        const by = baseBotY - shiftY;
+        ctx.beginPath(); ctx.moveTo(fx, baseBotY); ctx.lineTo(bx, by); ctx.stroke();
+        ctx.fillText(`${d.toFixed(1)}m`, fx, y0 + ph + 15);
       }
-      if (bestB < 0) continue;
-      // Parabolic sub-bin interpolation for smooth continuous distance
-      let subB = bestB;
-      if (bestB > minBin && bestB + 1 < limit) {
-        const yL = bgMean ? (s.f[bestB - 1] - bgMean[bestB - 1]) : s.f[bestB - 1];
-        const yC = bestV;
-        const yR = bgMean ? (s.f[bestB + 1] - bgMean[bestB + 1]) : s.f[bestB + 1];
-        const denom = 2 * (yL - 2 * yC + yR);
-        if (Math.abs(denom) > 1e-4) {
-          const delta = Math.max(-0.5, Math.min(0.5, (yL - yR) / denom));
-          subB = bestB + delta;
+
+      ctx.save();
+      ctx.beginPath(); ctx.rect(x0, y0, pw, ph); ctx.clip();
+
+      for (let k = 0; k < mCount; ++k) {
+        // Draw back (oldest, k=0) to front (newest, k=mCount-1) with occlusion fill
+        const depth = (mCount - 1 - k) / Math.max(1, mCount - 1);
+        const ox = baseLeftX + depth * shiftX;
+        const oy = baseBotY - depth * shiftY;
+        const fArr = lines[k].f;
+
+        const raw = [];
+        for (let b = minBin; b < numBins; ++b) {
+          const v = b < fArr.length ? (bgMean ? (fArr[b] - bgMean[b]) : fArr[b]) : dbLo;
+          raw.push({ tMs: b, v, dist: b * binRes });
         }
+        const sm = smoothAlpha > 0
+          ? smoothSeriesY(raw, Math.min(0.60, smoothAlpha * 0.65), 999)
+          : raw;
+        const pts = sm.map((p) => {
+          const norm = Math.max(0, Math.min(1, (p.v - dbLo) / (dbHi - dbLo)));
+          return {
+            x: ox + ((p.dist) / xMaxM) * waveW,
+            y: oy - norm * waveH
+          };
+        });
+        if (pts.length < 2) continue;
+
+        // Hidden-line occlusion fill matching the exact smooth spline under the curve
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, oy + 2);
+        ctx.lineTo(pts[0].x, pts[0].y);
+        traceSmoothSegment(ctx, pts, 0.5);
+        ctx.lineTo(pts[pts.length - 1].x, oy + 2);
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(7, 12, 23, 0.90)';
+        ctx.fill();
+
+        const isFront = (k === mCount - 1);
+        const freshness = (k + 1) / Math.max(1, mCount);
+        ctx.strokeStyle = isFront
+          ? '#38bdf8'
+          : `rgba(56, 189, 248, ${(0.18 + 0.65 * freshness * freshness).toFixed(2)})`;
+        ctx.lineWidth = isFront ? 2.2 : 1.1;
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        drawSmoothPath(ctx, pts, 999, 0.5);
       }
-      rawPeakSeries.push({ tMs: s.tMs, v: subB * binRes, db: bestV, bin: bestB });
+
+      ctx.restore();
+      ctx.strokeStyle = '#263449';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x0, y0, pw, ph);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '11px sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText(`2.5D 瀑布线阵 (最新在前 · 共 ${mCount} 条${bgSub ? ' · 已去背景' : ''})`, x0 + 6, y0 + 13);
+      return;
     }
 
-    const smoothed = smoothSeriesY(rawPeakSeries, smoothAlpha);
+    if (mode === 'heatmap') {
+      // Effect 4: Infrared Color-Temperature Waterfall (Y = 0..fftYMax, X = Time, Color = dB)
+      const hmPadR = 54;
+      const hmPw = Math.max(60, w - padL - hmPadR);
+      const yMin = 0;
+      const yMax = Math.max(1.0, parseFloat(els.fftYMax.value) || 10.0);
+      const lut = COLORMAPS[els.wfColormap.value] || COLORMAPS.jet;
+      const cols = Math.min(300, Math.max(80, Math.floor(hmPw / 2)));
+      const rows = numBins;
+
+      // Bucket winSamples into time columns across [tStart, tEnd]
+      const grid = new Float32Array(cols * rows);
+      grid.fill(NaN);
+      const samples = [];
+      for (const s of winSamples) {
+        const cx = Math.floor(((s.tMs - tStart) / winMs) * cols);
+        if (cx < 0 || cx >= cols) continue;
+        const limit = Math.min(rows, s.f.length);
+        for (let b = 0; b < limit; ++b) {
+          const v = bgMean ? (s.f[b] - bgMean[b]) : s.f[b];
+          const prev = grid[cx * rows + b];
+          grid[cx * rows + b] = Number.isFinite(prev) ? Math.max(prev, v) : v;
+          if (b >= minBin && Number.isFinite(v)) {
+            samples.push(v);
+          }
+        }
+      }
+
+      let dbMin = bgSub ? 0 : 20;
+      let dbMax = bgSub ? 28 : 80;
+      if (samples.length >= 4) {
+        let pool = samples;
+        if (samples.length > 4000) {
+          pool = [];
+          const step = Math.ceil(samples.length / 4000);
+          for (let i = 0; i < samples.length; i += step) pool.push(samples[i]);
+        }
+        pool.sort((a, b) => a - b);
+        dbMin = pool[Math.floor(pool.length * 0.05)];
+        dbMax = pool[Math.min(pool.length - 1, Math.floor(pool.length * 0.99))];
+        if (dbMax - dbMin < 6) dbMax = dbMin + 6;
+      }
+
+      if (wfOffCanvas.width !== cols || wfOffCanvas.height !== rows) {
+        wfOffCanvas.width = cols;
+        wfOffCanvas.height = rows;
+      }
+      const offCtx = wfOffCanvas.getContext('2d');
+      const img = offCtx.createImageData(cols, rows);
+      const pxData = img.data;
+      const invSpan = 1 / (dbMax - dbMin);
+      for (let cx = 0; cx < cols; ++cx) {
+        for (let b = 0; b < rows; ++b) {
+          const v = grid[cx * rows + b];
+          const row = rows - 1 - b;
+          const off = (row * cols + cx) * 4;
+          if (!Number.isFinite(v)) {
+            pxData[off] = 7;
+            pxData[off + 1] = 12;
+            pxData[off + 2] = 23;
+            pxData[off + 3] = 255;
+          } else {
+            const ci = Math.max(0, Math.min(255, Math.round(((v - dbMin) * invSpan) * 255)));
+            pxData[off] = lut[ci * 3];
+            pxData[off + 1] = lut[ci * 3 + 1];
+            pxData[off + 2] = lut[ci * 3 + 2];
+            pxData[off + 3] = 255;
+          }
+        }
+      }
+      offCtx.putImageData(img, 0, 0);
+
+      const toPxX = (tMs) => x0 + ((tMs - tStart) / winMs) * hmPw;
+      const toPxY = (v) => y0 + (1 - (v - yMin) / (yMax - yMin)) * ph;
+
+      // Axes & plot
+      const maxRadarM = (rows - 1) * binRes;
+      const topRadarPy = toPxY(Math.min(yMax, maxRadarM));
+      const botRadarPy = toPxY(0);
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(x0, y0, hmPw, ph);
+      ctx.clip();
+      ctx.imageSmoothingEnabled = smoothAlpha > 0;
+      if (smoothAlpha > 0) ctx.imageSmoothingQuality = 'high';
+      if (botRadarPy > topRadarPy) {
+        ctx.drawImage(wfOffCanvas, x0, topRadarPy, hmPw, botRadarPy - topRadarPy);
+      }
+
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+      ctx.lineWidth = 1;
+      for (let i = 1; i < 5; ++i) {
+        const py = toPxY(yMin + ((yMax - yMin) * i) / 5);
+        ctx.beginPath(); ctx.moveTo(x0, py); ctx.lineTo(x0 + hmPw, py); ctx.stroke();
+      }
+      for (let i = 1; i < 6; ++i) {
+        const px = x0 + (i / 6) * hmPw;
+        ctx.beginPath(); ctx.moveTo(px, y0); ctx.lineTo(px, y0 + ph); ctx.stroke();
+      }
+
+      if (overlayZ) {
+        const zSeries = new Map();
+        for (const s of hist) {
+          if (s.tMs < tStart) continue;
+          for (let i = 0; i < s.rt.length; ++i) {
+            const tg = s.rt[i];
+            const id = tg[3] ?? i;
+            if (!zSeries.has(id)) zSeries.set(id, []);
+            zSeries.get(id).push({ tMs: s.tMs, v: Math.abs(tg[2]) });
+          }
+        }
+        ctx.lineWidth = 1.8;
+        ctx.setLineDash([5, 4]);
+        for (const [id, arr] of zSeries.entries()) {
+          const smZ = smoothSeriesY(arr, smoothAlpha);
+          const pts = smZ.map((p) => ({ x: toPxX(p.tMs), y: toPxY(p.v), tMs: p.tMs }));
+          ctx.strokeStyle = '#ffffff';
+          drawSmoothPath(ctx, pts, 1200, 0.5);
+        }
+        ctx.setLineDash([]);
+      }
+
+      if (state.hoverFft) {
+        const { x: hx, y: hy } = state.hoverFft;
+        if (hx >= x0 && hx <= x0 + hmPw && hy >= y0 && hy <= y0 + ph) {
+          ctx.strokeStyle = 'rgba(248, 250, 252, 0.65)';
+          ctx.lineWidth = 1;
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath(); ctx.moveTo(hx, y0); ctx.lineTo(hx, y0 + ph); ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(x0, hy); ctx.lineTo(x0 + hmPw, hy); ctx.stroke();
+          ctx.setLineDash([]);
+          const secOff = -winSec * (1 - (hx - x0) / hmPw);
+          const dist = yMin + (1 - (hy - y0) / ph) * (yMax - yMin);
+          const cx = Math.max(0, Math.min(cols - 1, Math.floor(((hx - x0) / hmPw) * cols)));
+          const b = Math.round(dist / binRes);
+          const val = (b >= 0 && b < rows) ? grid[cx * rows + b] : NaN;
+          const dbStr = Number.isFinite(val) ? `, ${val.toFixed(1)} dB` : '';
+          const tip = `${secOff.toFixed(1)}s, ${dist.toFixed(2)}m${dbStr}`;
+          ctx.font = '600 11px sans-serif';
+          const tw = ctx.measureText(tip).width + 10;
+          const tx = Math.min(x0 + hmPw - tw - 4, hx + 8);
+          const ty = Math.max(y0 + 4, hy - 22);
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+          ctx.fillRect(tx, ty, tw, 18);
+          ctx.fillStyle = '#f8fafc';
+          ctx.textAlign = 'left';
+          ctx.fillText(tip, tx + 5, ty + 13);
+        }
+      }
+      ctx.restore();
+
+      ctx.strokeStyle = '#263449';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x0, y0, hmPw, ph);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '11px sans-serif';
+      ctx.textAlign = 'right';
+      for (let i = 0; i <= 5; ++i) {
+        const val = yMin + ((yMax - yMin) * i) / 5;
+        ctx.fillText(val.toFixed(2), x0 - 6, toPxY(val) + 4);
+      }
+      ctx.textAlign = 'center';
+      for (let i = 0; i <= 6; ++i) {
+        const frac = i / 6;
+        const px = x0 + frac * hmPw;
+        const secRel = -winSec * (1 - frac);
+        ctx.fillText(secRel === 0 ? '现在' : `${secRel.toFixed(0)}s`, px, y0 + ph + 15);
+      }
+      ctx.textAlign = 'left';
+      ctx.fillText(`红外色温瀑布图 · 纵轴=距离 (m)${bgSub ? ' · 已去背景' : ''}`, x0 + 6, y0 + 13);
+
+      // Right-side Colorbar
+      const cbX = x0 + hmPw + 10;
+      const cbW = 10;
+      for (let py = 0; py < ph; ++py) {
+        const ci = Math.max(0, Math.min(255, Math.round((1 - py / Math.max(1, ph - 1)) * 255)));
+        ctx.fillStyle = `rgb(${lut[ci * 3]},${lut[ci * 3 + 1]},${lut[ci * 3 + 2]})`;
+        ctx.fillRect(cbX, y0 + py, cbW, 1);
+      }
+      ctx.strokeStyle = '#263449';
+      ctx.strokeRect(cbX, y0, cbW, ph);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '10px sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText(`${dbMax.toFixed(0)}`, cbX + cbW + 4, y0 + 8);
+      ctx.fillText(`${((dbMin + dbMax) / 2).toFixed(0)}`, cbX + cbW + 4, y0 + ph / 2 + 3);
+      ctx.fillText(`${dbMin.toFixed(0)}`, cbX + cbW + 4, y0 + ph);
+      ctx.fillText('dB', cbX, y0 - 6);
+      return;
+    }
+
+    // Effect 2 (default): Range-Time multi-peak ridge curves (Y = 0..fftYMax, X = Time)
+    const ridgeTracks = [];
+    const activeRidges = [];
+    const peakThresh = bgSub ? 4.0 : 42.0;
+
+    for (const s of winSamples) {
+      const limit = s.f.length;
+      const rawVals = new Array(limit);
+      for (let b = 0; b < limit; ++b) {
+        rawVals[b] = bgMean ? (s.f[b] - bgMean[b]) : s.f[b];
+      }
+      // Spatial smoothing across adjacent bins before local-maxima detection
+      const smVals = new Array(limit);
+      for (let b = 0; b < limit; ++b) {
+        const l = b > 0 ? rawVals[b - 1] : rawVals[b];
+        const r = b + 1 < limit ? rawVals[b + 1] : rawVals[b];
+        smVals[b] = 0.25 * l + 0.50 * rawVals[b] + 0.25 * r;
+      }
+
+      const peaks = [];
+      for (let b = Math.max(1, minBin); b + 1 < limit; ++b) {
+        if (smVals[b] >= smVals[b - 1] && smVals[b] > smVals[b + 1] && smVals[b] >= peakThresh) {
+          const denom = 2 * (smVals[b - 1] - 2 * smVals[b] + smVals[b + 1]);
+          let subB = b;
+          if (Math.abs(denom) > 1e-4) {
+            subB += Math.max(-0.5, Math.min(0.5, (smVals[b - 1] - smVals[b + 1]) / denom));
+          }
+          peaks.push({ d: subB * binRes, db: smVals[b] });
+        }
+      }
+      // Fallback: if no peak cleared threshold, keep strongest bin only if bgSub is off
+      if (peaks.length === 0 && !bgSub && limit > minBin) {
+        let bestB = minBin, bestV = -Infinity;
+        for (let b = minBin; b < limit; ++b) {
+          if (smVals[b] > bestV) { bestV = smVals[b]; bestB = b; }
+        }
+        peaks.push({ d: bestB * binRes, db: bestV });
+      }
+      peaks.sort((a, b) => b.db - a.db);
+      const topPeaks = peaks.slice(0, 3);
+
+      // Nearest-neighbor association into continuous ridge tracks
+      const usedTrack = new Set();
+      for (const pk of topPeaks) {
+        let bestIdx = -1, bestDiff = 0.65;
+        for (let ti = 0; ti < activeRidges.length; ++ti) {
+          if (usedTrack.has(ti)) continue;
+          const tr = activeRidges[ti];
+          if ((s.tMs - tr.lastMs) > 900) continue;
+          const diff = Math.abs(pk.d - tr.lastD);
+          if (diff <= bestDiff) {
+            bestDiff = diff;
+            bestIdx = ti;
+          }
+        }
+        if (bestIdx >= 0) {
+          const tr = activeRidges[bestIdx];
+          tr.pts.push({ tMs: s.tMs, v: pk.d, db: pk.db });
+          tr.lastD = pk.d;
+          tr.lastMs = s.tMs;
+          tr.maxDb = Math.max(tr.maxDb, pk.db);
+          usedTrack.add(bestIdx);
+        } else {
+          const newTr = {
+            pts: [{ tMs: s.tMs, v: pk.d, db: pk.db }],
+            lastD: pk.d,
+            lastMs: s.tMs,
+            maxDb: pk.db
+          };
+          activeRidges.push(newTr);
+          ridgeTracks.push(newTr);
+          usedTrack.add(activeRidges.length - 1);
+        }
+      }
+    }
 
     const yMin = 0;
     const yMax = Math.max(1.0, parseFloat(els.fftYMax.value) || 10.0);
@@ -1153,23 +1606,30 @@
       ctx.setLineDash([]);
     }
 
-    // Main smooth Range FFT peak curve
-    if (smoothed.length >= 2) {
-      const pts = smoothed.map((p) => ({ x: toPxX(p.tMs), y: toPxY(p.v), tMs: p.tMs }));
-      ctx.strokeStyle = '#38bdf8';
-      ctx.lineWidth = 2.4;
+    // Draw smooth multi-peak ridge trajectories
+    ridgeTracks.sort((a, b) => b.pts.length - a.pts.length);
+    for (let ti = 0; ti < ridgeTracks.length; ++ti) {
+      const tr = ridgeTracks[ti];
+      if (tr.pts.length < 2) continue;
+      const sm = smoothSeriesY(tr.pts, smoothAlpha);
+      const pts = sm.map((p) => ({ x: toPxX(p.tMs), y: toPxY(p.v), tMs: p.tMs }));
+      const col = ti === 0 ? '#38bdf8' : PALETTE[ti % PALETTE.length];
+      ctx.strokeStyle = col;
+      ctx.lineWidth = ti === 0 ? 2.4 : 1.7;
       ctx.lineJoin = 'round';
       ctx.lineCap = 'round';
       drawSmoothPath(ctx, pts, 1200, 0.5);
 
-      const last = smoothed[smoothed.length - 1];
-      const lx = toPxX(last.tMs), ly = toPxY(last.v);
-      ctx.fillStyle = '#38bdf8';
-      ctx.beginPath(); ctx.arc(lx, ly, 4, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#f8fafc';
-      ctx.font = '600 11px sans-serif';
-      ctx.textAlign = 'right';
-      ctx.fillText(`${last.v.toFixed(2)} m`, Math.min(x0 + pw - 6, lx - 8), Math.max(y0 + 14, ly - 6));
+      const last = sm[sm.length - 1];
+      if ((tEnd - last.tMs) <= 600) {
+        const lx = toPxX(last.tMs), ly = toPxY(last.v);
+        ctx.fillStyle = col;
+        ctx.beginPath(); ctx.arc(lx, ly, 3.8, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = '600 11px sans-serif';
+        ctx.textAlign = 'right';
+        ctx.fillText(`${last.v.toFixed(2)} m`, Math.min(x0 + pw - 6, lx - 8), Math.max(y0 + 14, ly - 6));
+      }
     }
 
     if (state.hoverFft) {
@@ -1286,12 +1746,25 @@
     ctx.save();
     ctx.beginPath(); ctx.rect(x0, y0, pw, ph); ctx.clip();
 
-    // X = 0 center reference line
+    // X = 0 & doorway hysteresis threshold lines
     if (yMin < 0 && yMax > 0) {
       const py0 = toPxY(0);
       ctx.strokeStyle = '#334155';
       ctx.setLineDash([4, 4]);
       ctx.beginPath(); ctx.moveTo(x0, py0); ctx.lineTo(x0 + pw, py0); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    const lf = state.latestFrame;
+    if (lf && Number.isFinite(lf.dx) && Number.isFinite(lf.dl) && lf.dl > 0) {
+      const pyL = toPxY(lf.dx - lf.dl);
+      const pyR = toPxY(lf.dx + lf.dl);
+      ctx.fillStyle = 'rgba(245, 158, 11, 0.06)';
+      ctx.fillRect(x0, Math.min(pyL, pyR), pw, Math.abs(pyL - pyR));
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.45)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath(); ctx.moveTo(x0, pyL); ctx.lineTo(x0 + pw, pyL); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(x0, pyR); ctx.lineTo(x0 + pw, pyR); ctx.stroke();
       ctx.setLineDash([]);
     }
 
@@ -1391,11 +1864,16 @@
     state.needsRender = true;
   });
 
+  els.fftMode.addEventListener('change', () => {
+    els.wfColormapWrap.style.display = els.fftMode.value === 'heatmap' ? '' : 'none';
+    state.needsRender = true;
+  });
+
   [
     els.dbEps, els.dbMin, els.showTargets, els.showTrails,
     els.showVel, els.yCenter, els.xyRange,
-    els.fftMode, els.fftYMax, els.timeWin, els.smoothLevel, els.binResM,
-    els.fftMinBin, els.fftBgSub, els.fftOverlayZ,
+    els.fftYMax, els.timeWin, els.smoothLevel, els.binResM,
+    els.fftMinBin, els.wfColormap, els.fftBgSub, els.fftOverlayZ,
     els.xYRange, els.xAutoY, els.xShowPts
   ].forEach((el) => el.addEventListener('change', () => {
     if (state.latestFrame && (el === els.dbEps || el === els.dbMin)) {

@@ -613,6 +613,8 @@ int send_chunk_nonblocking(int fd, const char *data, size_t len)
 
 void build_stream_chunk(const emotion_radar_live_frame_t &frame,
                         const emotion_radar_state_t &state,
+                        const emotion_radar_counter_state_t &cnt,
+                        const emotion_radar_counter_config_t &cnt_cfg,
                         std::string &out)
 {
     static std::string payload;
@@ -621,13 +623,19 @@ void build_stream_chunk(const emotion_radar_live_frame_t &frame,
         payload.reserve(6144);
     }
 
-    char buf[160];
+    char buf[192];
     snprintf(buf, sizeof(buf),
-             "data: {\"ts\":%lld,\"seq\":%lu,\"occ\":%s,\"fn\":%u,\"rt\":[",
+             "data: {\"ts\":%lld,\"seq\":%lu,\"occ\":%s,\"fn\":%u,"
+             "\"in\":%lu,\"out\":%lu,\"net\":%ld,\"dx\":%.2f,\"dl\":%.2f,\"rt\":[",
              static_cast<long long>(frame.timestamp_ms),
              static_cast<unsigned long>(frame.seq),
              state.occupied ? "true" : "false",
-             static_cast<unsigned>(state.target_count));
+             static_cast<unsigned>(state.target_count),
+             static_cast<unsigned long>(cnt.enter_count),
+             static_cast<unsigned long>(cnt.exit_count),
+             static_cast<long>(cnt.net_count),
+             clean_float(cnt_cfg.door_x_center_m),
+             clean_float(cnt_cfg.hysteresis_half_m));
     payload += buf;
 
     const size_t rt_count = std::min<size_t>(frame.raw_target_count, EMOTION_RADAR_MAX_TARGETS);
@@ -698,16 +706,20 @@ void flush_stream_work(void *)
     }
 
     emotion_radar_state_t state = {};
+    emotion_radar_counter_state_t cnt = {};
+    emotion_radar_counter_config_t cnt_cfg = {};
     if (emotion_radar_get_live_frame(s_stream_frame) != ESP_OK) {
         std::memset(s_stream_frame, 0, sizeof(*s_stream_frame));
     }
     (void)emotion_radar_get_state(&state);
+    (void)emotion_radar_counter_get_state(&cnt);
+    (void)emotion_radar_counter_get_config(&cnt_cfg);
 
     static std::string s_chunk_buf;
     if (s_chunk_buf.capacity() < 6144) {
         s_chunk_buf.reserve(6144);
     }
-    build_stream_chunk(*s_stream_frame, state, s_chunk_buf);
+    build_stream_chunk(*s_stream_frame, state, cnt, cnt_cfg, s_chunk_buf);
 
     struct ClientSnap {
         httpd_handle_t hd;

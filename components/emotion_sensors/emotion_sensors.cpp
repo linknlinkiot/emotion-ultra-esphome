@@ -25,6 +25,7 @@
 #include "esphome/components/number/number.h"
 #include "esphome/components/select/select.h"
 #include "esphome/components/sensor/sensor.h"
+#include "esphome/components/switch/switch.h"
 #include "esphome/components/text_sensor/text_sensor.h"
 #include "esphome/core/application.h"
 #include "esphome/core/log.h"
@@ -57,6 +58,14 @@ struct RadarEntities {
   number::Number *absence_delay = nullptr;
   button::Button *reset_presence_btn = nullptr;
   button::Button *query_version_btn = nullptr;
+  sensor::Sensor *enter_count = nullptr;
+  sensor::Sensor *exit_count = nullptr;
+  sensor::Sensor *net_count = nullptr;
+  button::Button *reset_count_btn = nullptr;
+  switch_::Switch *invert_direction_sw = nullptr;
+  number::Number *door_center_x = nullptr;
+  number::Number *door_threshold_width = nullptr;
+  number::Number *fft_gate_db = nullptr;
 };
 
 static RadarEntities s_radar;
@@ -161,6 +170,70 @@ class RadarQueryVersionButton final : public button::Button {
   }
 };
 
+class RadarResetCountButton final : public button::Button {
+ public:
+  void press_action() override {
+    const esp_err_t err = emotion_radar_counter_reset();
+    ESP_LOGI(kTag, "Radar reset people count -> %s", esp_err_to_name(err));
+    if (err == ESP_OK) {
+      if (s_radar.enter_count != nullptr) s_radar.enter_count->publish_state(0.0F);
+      if (s_radar.exit_count != nullptr) s_radar.exit_count->publish_state(0.0F);
+      if (s_radar.net_count != nullptr) s_radar.net_count->publish_state(0.0F);
+    }
+  }
+};
+
+class RadarInvertDirectionSwitch final : public switch_::Switch {
+ public:
+  void write_state(bool state) override {
+    emotion_radar_counter_config_t cfg = {};
+    if (emotion_radar_counter_get_config(&cfg) != ESP_OK) return;
+    cfg.invert_x = state;
+    if (emotion_radar_counter_set_config(&cfg) == ESP_OK) {
+      this->publish_state(state);
+    }
+  }
+};
+
+class RadarDoorCenterXNumber final : public number::Number {
+ public:
+  void control(float value) override {
+    if (std::isnan(value) || value < -2.0F || value > 2.0F) return;
+    emotion_radar_counter_config_t cfg = {};
+    if (emotion_radar_counter_get_config(&cfg) != ESP_OK) return;
+    cfg.door_x_center_m = value;
+    if (emotion_radar_counter_set_config(&cfg) == ESP_OK) {
+      this->publish_state(value);
+    }
+  }
+};
+
+class RadarDoorWidthNumber final : public number::Number {
+ public:
+  void control(float value) override {
+    if (std::isnan(value) || value < 0.10F || value > 1.50F) return;
+    emotion_radar_counter_config_t cfg = {};
+    if (emotion_radar_counter_get_config(&cfg) != ESP_OK) return;
+    cfg.hysteresis_half_m = value;
+    if (emotion_radar_counter_set_config(&cfg) == ESP_OK) {
+      this->publish_state(value);
+    }
+  }
+};
+
+class RadarFftGateNumber final : public number::Number {
+ public:
+  void control(float value) override {
+    if (std::isnan(value) || value < 0.0F || value > 30.0F) return;
+    emotion_radar_counter_config_t cfg = {};
+    if (emotion_radar_counter_get_config(&cfg) != ESP_OK) return;
+    cfg.fft_gate_db = value;
+    if (emotion_radar_counter_set_config(&cfg) == ESP_OK) {
+      this->publish_state(value);
+    }
+  }
+};
+
 sensor::Sensor *register_numeric_sensor(const char *name, const char *object_id,
                                         const char *unit, const char *device_class,
                                         const char *icon, int8_t accuracy_decimals,
@@ -237,6 +310,21 @@ void sync_radar_config_entities()
   }
   if (s_radar.absence_delay != nullptr) {
     s_radar.absence_delay->publish_state(static_cast<float>(cfg.delay_seconds));
+  }
+  emotion_radar_counter_config_t cnt_cfg = {};
+  if (emotion_radar_counter_get_config(&cnt_cfg) == ESP_OK) {
+    if (s_radar.invert_direction_sw != nullptr) {
+      s_radar.invert_direction_sw->publish_state(cnt_cfg.invert_x);
+    }
+    if (s_radar.door_center_x != nullptr) {
+      s_radar.door_center_x->publish_state(cnt_cfg.door_x_center_m);
+    }
+    if (s_radar.door_threshold_width != nullptr) {
+      s_radar.door_threshold_width->publish_state(cnt_cfg.hysteresis_half_m);
+    }
+    if (s_radar.fft_gate_db != nullptr) {
+      s_radar.fft_gate_db->publish_state(cnt_cfg.fft_gate_db);
+    }
   }
 }
 
@@ -355,12 +443,33 @@ void sensor_worker_task(void *)
   emotion_radar_state_t prev_radar_occ = {};
   emotion_radar_state_t last_radar_coords = {};
   bool radar_initialized = false;
+  bool counter_initialized = false;
+  uint32_t last_counter_seq = 0;
   char last_radar_ver[32] = {};
 
   while (true) {
     const TickType_t now = xTaskGetTickCount();
 
-    /* 1. Radar state, coordinates & firmware version */
+    /* 1. Radar state, coordinates, people counter & firmware version */
+    emotion_radar_counter_tick();
+    emotion_radar_counter_state_t cnt_st = {};
+    if (emotion_radar_counter_get_state(&cnt_st) == ESP_OK &&
+        (!counter_initialized || cnt_st.seq != last_counter_seq)) {
+      counter_initialized = true;
+      last_counter_seq = cnt_st.seq;
+      App.scheduler.set_timeout(nullptr, "radar_cnt", 0, [cnt_st]() {
+        if (s_radar.enter_count != nullptr) {
+          s_radar.enter_count->publish_state(static_cast<float>(cnt_st.enter_count));
+        }
+        if (s_radar.exit_count != nullptr) {
+          s_radar.exit_count->publish_state(static_cast<float>(cnt_st.exit_count));
+        }
+        if (s_radar.net_count != nullptr) {
+          s_radar.net_count->publish_state(static_cast<float>(cnt_st.net_count));
+        }
+      });
+    }
+
     emotion_radar_state_t radar_st = {};
     if (emotion_radar_get_state(&radar_st) == ESP_OK) {
       const bool coord_due = !radar_initialized || static_cast<int32_t>(now - next_coord) >= 0;
@@ -582,6 +691,65 @@ extern "C" void emotion_sensors_register(void)
   EntityHelper::set_icon(s_radar.query_version_btn, "mdi:refresh");
   EntityHelper::set_entity_category(s_radar.query_version_btn, ENTITY_CATEGORY_DIAGNOSTIC);
   EntityHelper::setup_callbacks(s_radar.query_version_btn);
+
+  /* People Counting Entities (Enter / Exit / Net + Controls) */
+  s_radar.enter_count = register_numeric_sensor(
+      "Radar Enter Count", "radar_enter_count", "", "", "mdi:account-arrow-right", 0);
+  s_radar.enter_count->set_state_class(sensor::STATE_CLASS_TOTAL_INCREASING);
+
+  s_radar.exit_count = register_numeric_sensor(
+      "Radar Exit Count", "radar_exit_count", "", "", "mdi:account-arrow-left", 0);
+  s_radar.exit_count->set_state_class(sensor::STATE_CLASS_TOTAL_INCREASING);
+
+  s_radar.net_count = register_numeric_sensor(
+      "Radar Net Count", "radar_net_count", "", "", "mdi:account-group", 0);
+
+  s_radar.reset_count_btn = new RadarResetCountButton();
+  App.register_button(s_radar.reset_count_btn);
+  EntityHelper::configure(s_radar.reset_count_btn, "Radar Reset People Count", "radar_reset_people_count");
+  EntityHelper::set_icon(s_radar.reset_count_btn, "mdi:counter");
+  EntityHelper::set_entity_category(s_radar.reset_count_btn, ENTITY_CATEGORY_CONFIG);
+  EntityHelper::setup_callbacks(s_radar.reset_count_btn);
+
+  s_radar.invert_direction_sw = new RadarInvertDirectionSwitch();
+  App.register_switch(s_radar.invert_direction_sw);
+  EntityHelper::configure(s_radar.invert_direction_sw, "Radar Invert Direction", "radar_invert_direction");
+  EntityHelper::set_icon(s_radar.invert_direction_sw, "mdi:swap-horizontal");
+  EntityHelper::set_entity_category(s_radar.invert_direction_sw, ENTITY_CATEGORY_CONFIG);
+  EntityHelper::setup_callbacks(s_radar.invert_direction_sw);
+
+  s_radar.door_center_x = new RadarDoorCenterXNumber();
+  App.register_number(s_radar.door_center_x);
+  EntityHelper::configure(s_radar.door_center_x, "Radar Door Center X", "radar_door_center_x");
+  EntityHelper::set_icon(s_radar.door_center_x, "mdi:door");
+  EntityHelper::set_unit_of_measurement(s_radar.door_center_x, "m");
+  EntityHelper::set_entity_category(s_radar.door_center_x, ENTITY_CATEGORY_CONFIG);
+  s_radar.door_center_x->traits.set_min_value(-2.0F);
+  s_radar.door_center_x->traits.set_max_value(2.0F);
+  s_radar.door_center_x->traits.set_step(0.05F);
+  EntityHelper::setup_callbacks(s_radar.door_center_x);
+
+  s_radar.door_threshold_width = new RadarDoorWidthNumber();
+  App.register_number(s_radar.door_threshold_width);
+  EntityHelper::configure(s_radar.door_threshold_width, "Radar Door Threshold Width", "radar_door_threshold_width");
+  EntityHelper::set_icon(s_radar.door_threshold_width, "mdi:arrow-left-right");
+  EntityHelper::set_unit_of_measurement(s_radar.door_threshold_width, "m");
+  EntityHelper::set_entity_category(s_radar.door_threshold_width, ENTITY_CATEGORY_CONFIG);
+  s_radar.door_threshold_width->traits.set_min_value(0.10F);
+  s_radar.door_threshold_width->traits.set_max_value(1.50F);
+  s_radar.door_threshold_width->traits.set_step(0.05F);
+  EntityHelper::setup_callbacks(s_radar.door_threshold_width);
+
+  s_radar.fft_gate_db = new RadarFftGateNumber();
+  App.register_number(s_radar.fft_gate_db);
+  EntityHelper::configure(s_radar.fft_gate_db, "Radar FFT Gate Threshold", "radar_fft_gate_db");
+  EntityHelper::set_icon(s_radar.fft_gate_db, "mdi:sine-wave");
+  EntityHelper::set_unit_of_measurement(s_radar.fft_gate_db, "dB");
+  EntityHelper::set_entity_category(s_radar.fft_gate_db, ENTITY_CATEGORY_CONFIG);
+  s_radar.fft_gate_db->traits.set_min_value(0.0F);
+  s_radar.fft_gate_db->traits.set_max_value(30.0F);
+  s_radar.fft_gate_db->traits.set_step(1.0F);
+  EntityHelper::setup_callbacks(s_radar.fft_gate_db);
 
   /* Probe remaining hardware drivers */
   const esp_err_t opt_err = emotion_opt3004_init();
